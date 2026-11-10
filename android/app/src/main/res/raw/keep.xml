@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Ресурсы, которые находятся только по имени в рантайме (getIdentifier):
+  маленькая иконка уведомления и иконки кнопок плеера из audio_service.
+  Без этого правила AGP удаляет их при оптимизации релизной сборки, и
+  уведомление падает с «Invalid notification (no valid small icon)».
+-->
+<resources
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_music,@drawable/audio_service_*" />

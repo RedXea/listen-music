@@ -1,0 +1,163 @@
+#include "flutter_window.h"
+
+#include <flutter/standard_method_codec.h>
+#include <flutter/event_stream_handler_functions.h>
+
+#include <optional>
+
+#include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+// Таймер, который забирает накопленный звук из loopback-буфера.
+constexpr UINT_PTR kAudioTimerId = 0xA11D;
+constexpr UINT kAudioTimerMs = 24;
+
+}  // namespace
+
+FlutterWindow::FlutterWindow(const flutter::DartProject& project)
+    : project_(project) {}
+
+FlutterWindow::~FlutterWindow() {}
+
+bool FlutterWindow::OnCreate() {
+  if (!Win32Window::OnCreate()) {
+    return false;
+  }
+
+  RECT frame = GetClientArea();
+
+  // The size here must match the window dimensions to avoid unnecessary surface
+  // creation / destruction in the startup path.
+  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
+      frame.right - frame.left, frame.bottom - frame.top, project_);
+  // Ensure that basic setup of the controller was successful.
+  if (!flutter_controller_->engine() || !flutter_controller_->view()) {
+    return false;
+  }
+  RegisterPlugins(flutter_controller_->engine());
+  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+
+  // Каналы совпадают с Android-визуализатором, поэтому Dart-код один и тот
+  // же: на Windows в него приходит звук системного микса.
+  auto* messenger = flutter_controller_->engine()->messenger();
+  audio_ = std::make_unique<AudioCapture>();
+
+  audio_methods_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          messenger, "listen/visualizer",
+          &flutter::StandardMethodCodec::GetInstance());
+  audio_methods_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        const std::string& method = call.method_name();
+        if (method == "start") {
+          const bool ok = audio_ != nullptr && audio_->Start();
+          if (ok) {
+            ::SetTimer(GetHandle(), kAudioTimerId, kAudioTimerMs, nullptr);
+          }
+          result->Success(flutter::EncodableValue(ok));
+          return;
+        }
+        if (method == "stop") {
+          if (audio_ != nullptr) audio_->Stop();
+          ::KillTimer(GetHandle(), kAudioTimerId);
+          result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+
+  audio_events_ =
+      std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(
+          messenger, "listen/visualizer/events",
+          &flutter::StandardMethodCodec::GetInstance());
+  audio_events_->SetStreamHandler(
+      std::make_unique<
+          flutter::StreamHandlerFunctions<flutter::EncodableValue>>(
+          [this](const flutter::EncodableValue* arguments,
+                 std::unique_ptr<flutter::EventSink<flutter::EncodableValue>>&&
+                     events)
+              -> std::unique_ptr<
+                  flutter::StreamHandlerError<flutter::EncodableValue>> {
+            audio_sink_ = std::move(events);
+            return nullptr;
+          },
+          [this](const flutter::EncodableValue* arguments)
+              -> std::unique_ptr<
+                  flutter::StreamHandlerError<flutter::EncodableValue>> {
+            audio_sink_ = nullptr;
+            return nullptr;
+          }));
+
+  flutter_controller_->engine()->SetNextFrameCallback([&]() {
+    this->Show();
+  });
+
+  // Flutter can complete the first frame before the "show window" callback is
+  // registered. The following call ensures a frame is pending to ensure the
+  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  flutter_controller_->ForceRedraw();
+
+  return true;
+}
+
+void FlutterWindow::OnDestroy() {
+  ::KillTimer(GetHandle(), kAudioTimerId);
+  if (audio_ != nullptr) {
+    audio_->Stop();
+    audio_.reset();
+  }
+  audio_sink_ = nullptr;
+
+  if (flutter_controller_) {
+    flutter_controller_ = nullptr;
+  }
+
+  Win32Window::OnDestroy();
+}
+
+LRESULT
+FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
+                              WPARAM const wparam,
+                              LPARAM const lparam) noexcept {
+  // Give Flutter, including plugins, an opportunity to handle window messages.
+  if (flutter_controller_) {
+    std::optional<LRESULT> result =
+        flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
+                                                      lparam);
+    if (result) {
+      return *result;
+    }
+  }
+
+  if (message == WM_TIMER && wparam == kAudioTimerId) {
+    if (audio_ != nullptr && audio_sink_ != nullptr) {
+      AudioFrame frame;
+      if (audio_->Poll(&frame)) {
+        flutter::EncodableMap levels;
+        levels[flutter::EncodableValue("bass")] =
+            flutter::EncodableValue(frame.bass);
+        levels[flutter::EncodableValue("mid")] =
+            flutter::EncodableValue(frame.mid);
+        levels[flutter::EncodableValue("high")] =
+            flutter::EncodableValue(frame.high);
+        levels[flutter::EncodableValue("level")] =
+            flutter::EncodableValue(frame.level);
+        levels[flutter::EncodableValue("beat")] =
+            flutter::EncodableValue(frame.beat);
+        audio_sink_->Success(flutter::EncodableValue(levels));
+      }
+    }
+    return 0;
+  }
+
+  switch (message) {
+    case WM_FONTCHANGE:
+      flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+  }
+
+  return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+}

@@ -1,0 +1,816 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
+
+import '../core/app_settings.dart';
+import '../core/diag.dart';
+import '../core/listening_stats.dart';
+import '../core/models.dart';
+import '../core/system_volume.dart';
+import '../core/wave_filters.dart';
+import '../core/wave_history.dart';
+import '../core/ym_api.dart';
+
+enum PlayerRepeatMode { off, all, one }
+
+class PlayerController extends ChangeNotifier {
+  PlayerController(
+    this.api, {
+    this.uid = 0,
+    this.login = '',
+    WaveHistory? history,
+    ListeningStats? listeningStats,
+    AndroidEqualizer? equalizer,
+    AndroidLoudnessEnhancer? loudnessEnhancer,
+  }) : equalizer = equalizer,
+       loudnessEnhancer = loudnessEnhancer,
+       history = history ?? WaveHistory(),
+       stats = listeningStats ?? ListeningStats(),
+       _systemVolume = SystemVolume.instance,
+       _player = AudioPlayer(
+         audioPipeline: AudioPipeline(
+           androidAudioEffects: [?equalizer, ?loudnessEnhancer],
+         ),
+       ) {
+    _settingsReady = _restoreSettings();
+    unawaited(_settingsReady);
+    unawaited(stats.ensureLoaded());
+    _player.playerStateStream.listen((s) {
+      if (s.processingState == ProcessingState.completed) {
+        final elapsed = DateTime.now().difference(_startedAt).inMilliseconds;
+        final dur = _player.duration ?? current?.duration;
+        final pos = _player.position > _lastPos ? _player.position : _lastPos;
+        final nearEnd =
+            dur != null &&
+            dur.inMilliseconds > 0 &&
+            pos.inMilliseconds >= dur.inMilliseconds - 5000;
+        _statsSession?.markCompleted();
+        diagLog(
+          'PLAYER_COMPLETED elapsed=$elapsed switching=$_switching loading=$loading '
+          'pos=$pos lastPos=$_lastPos duration=$dur nearEnd=$nearEnd '
+          'index=$index queue=${queue.length}',
+        );
+        // Защита от ложных «completed»: событие засчитывается только если
+        // позиция действительно дошла до конца трека.
+        if (!_switching &&
+            !_autoAdvancing &&
+            !loading &&
+            elapsed > 1000 &&
+            nearEnd) {
+          if (_sleepAtTrackEnd) {
+            _sleepAtTrackEnd = false;
+            _sleepChoice = null;
+            unawaited(_player.pause());
+            notifyListeners();
+            return;
+          }
+          // just_audio may emit «completed» twice in a row; без этого флага
+          // второй next() успевал перескочить через трек, пока первый ждал
+          // записи в лог.
+          _autoAdvancing = true;
+          next(auto: true).whenComplete(() => _autoAdvancing = false);
+        }
+      }
+      notifyListeners();
+    });
+    _player.positionStream.listen((p) {
+      _lastPos = p;
+    });
+    // На Android громкость общая с системой — значение приходит из
+    // SystemVolume. На остальных платформах регулируем сам плеер.
+    if (!_systemVolume.available) {
+      _player.volumeStream.listen((v) {
+        volume = v;
+        _rememberAudible(v);
+        notifyListeners();
+      });
+    } else {
+      _volumeSub = _systemVolume.changes.listen(_onSystemVolume);
+      unawaited(_initSystemVolume());
+    }
+    _player.playbackEventStream.listen(
+      (_) {},
+      onError: (Object e, StackTrace st) {
+        diagLog('PLAYBACK_STREAM_ERROR $e');
+      },
+    );
+  }
+
+  final YmApi api;
+  final int uid;
+  final String login;
+  final AndroidEqualizer? equalizer;
+  final AndroidLoudnessEnhancer? loudnessEnhancer;
+
+  /// История прослушанного: новые сессии потока исключают эти треки.
+  final WaveHistory history;
+
+  /// Статистика прослушиваний для личного кабинета.
+  final ListeningStats stats;
+
+  final AudioPlayer _player;
+  final SystemVolume _systemVolume;
+  StreamSubscription<double>? _volumeSub;
+  double _lastAudible = 1.0;
+  bool _disposed = false;
+
+  List<YmTrack> queue = [];
+  int index = 0;
+  bool loading = false;
+  bool waveMode = false;
+  bool shuffle = false;
+  PlayerRepeatMode repeatMode = PlayerRepeatMode.off;
+  double volume = 1.0;
+  String? error;
+  final Set<String> likedIds = <String>{};
+  List<YmTrack>? _preShuffle;
+  String? _waveSessionId;
+  String? _waveBatchId;
+  final Set<String> _waveSeen = <String>{};
+
+  /// Какие треки играть в «Моём потоке». Меняется из листа «Настроить».
+  WaveFilters waveFilters = const WaveFilters();
+
+  /// Растёт при смене фильтров — главная перезагружает превью потока.
+  int waveFiltersRevision = 0;
+
+  AppSettings? _settings;
+  late final Future<void> _settingsReady;
+
+  Timer? _sleepTimer;
+  DateTime? _sleepAt;
+  Duration? _sleepChoice;
+  bool _sleepAtTrackEnd = false;
+
+  /// Растёт при изменении коллекции (лайки, плейлисты) — экраны обновляются.
+  int libraryRevision = 0;
+
+  int _loadToken = 0;
+  bool _switching = false;
+  bool _autoAdvancing = false;
+  bool _waveFetching = false;
+  DateTime _startedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration _lastPos = Duration.zero;
+  PlaySession? _statsSession;
+
+  /// Готовые ссылки на поток: download-info + XML стоят двух запросов,
+  /// поэтому соседние треки подогреваются заранее.
+  final Map<String, _CachedStream> _streamCache = <String, _CachedStream>{};
+  final Map<String, Future<String>> _streamPending = <String, Future<String>>{};
+  static const Duration _streamTtl = Duration(minutes: 12);
+  static const int _streamCacheLimit = 40;
+
+  AudioPlayer get player => _player;
+  YmTrack? get current => queue.isEmpty ? null : queue[index];
+  bool get playing => _player.playing;
+
+  bool isLiked(YmTrack track) => likedIds.contains(track.trackId);
+
+  /// Время до остановки по таймеру сна (`null`, если таймер не задан).
+  Duration? get sleepRemaining {
+    final at = _sleepAt;
+    if (at == null) return null;
+    final left = at.difference(DateTime.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  bool get sleepAtTrackEnd => _sleepAtTrackEnd;
+  bool get sleepActive => _sleepAt != null || _sleepAtTrackEnd;
+
+  /// Выбранный вариант таймера: `null` — выключен, [Duration.zero] — после
+  /// текущего трека, положительное значение — минуты до остановки.
+  Duration? get sleepChoice => _sleepChoice;
+
+  /// Таймер сна: `null` — выключить, [Duration.zero] — после текущего трека.
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepAt = null;
+    _sleepChoice = duration;
+    _sleepAtTrackEnd = false;
+    if (duration != null) {
+      if (duration <= Duration.zero) {
+        _sleepAtTrackEnd = true;
+      } else {
+        _sleepAt = DateTime.now().add(duration);
+        _sleepTimer = Timer(duration, _sleepNow);
+      }
+    }
+    notifyListeners();
+  }
+
+  void _sleepNow() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepAt = null;
+    _sleepChoice = null;
+    _sleepAtTrackEnd = false;
+    unawaited(_player.pause());
+    notifyListeners();
+  }
+
+  /// Ставит трек сразу после текущего.
+  Future<void> playNext(YmTrack track) async {
+    if (queue.any((t) => t.trackId == track.trackId)) return;
+    if (queue.isEmpty) {
+      await playQueue([track], 0);
+      return;
+    }
+    queue.insert(index + 1, track);
+    _preShuffle = null;
+    notifyListeners();
+  }
+
+  /// Добавляет трек в конец очереди.
+  Future<void> addToQueue(YmTrack track) async {
+    if (queue.any((t) => t.trackId == track.trackId)) return;
+    if (queue.isEmpty) {
+      await playQueue([track], 0);
+      return;
+    }
+    queue.add(track);
+    _preShuffle = null;
+    notifyListeners();
+  }
+
+  void setWaveFilters(WaveFilters filters) {
+    if (filters == waveFilters) return;
+    waveFilters = filters;
+    waveFiltersRevision++;
+    // Язык задаётся сидом при создании сессии Rotor, поэтому старую сессию
+    // закрываем: следующая партия начнётся уже с новым языком.
+    _waveSessionId = null;
+    _waveBatchId = null;
+    _settings?.setWaveFilters(filters);
+    notifyListeners();
+  }
+
+  void bumpLibrary() {
+    libraryRevision++;
+    notifyListeners();
+  }
+
+  Future<void> _restoreSettings() async {
+    final settings = await AppSettings.load();
+    if (settings == null || _disposed) return;
+    _settings = settings;
+    waveFilters = settings.waveFilters;
+    final saved = settings.volume;
+    volume = saved;
+    _lastAudible = saved > 0.01 ? saved : 1.0;
+    if (!_systemVolume.available) {
+      await _player.setVolume(saved);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> loadLikes() async {
+    if (uid == 0) return;
+    try {
+      final list = await api.likedTracks(uid);
+      likedIds
+        ..clear()
+        ..addAll(list.map((t) => t.trackId));
+      notifyListeners();
+    } catch (e) {
+      await diagLog('LIKES_LOAD_ERROR $e');
+    }
+  }
+
+  Future<void> toggleLike(YmTrack track) async {
+    if (uid == 0) return;
+    final wasLiked = likedIds.contains(track.trackId);
+    if (wasLiked) {
+      likedIds.remove(track.trackId);
+    } else {
+      likedIds.add(track.trackId);
+    }
+    notifyListeners();
+    try {
+      if (wasLiked) {
+        await api.unlikeTrack(uid, track);
+      } else {
+        await api.likeTrack(uid, track);
+      }
+      await diagLog('LIKE ${wasLiked ? 'REMOVE' : 'ADD'} ${track.trackId}');
+      if (waveMode && current?.trackId == track.trackId) {
+        unawaited(_feedback(wasLiked ? 'unlike' : 'like'));
+      }
+      bumpLibrary();
+    } catch (e) {
+      if (wasLiked) {
+        likedIds.add(track.trackId);
+      } else {
+        likedIds.remove(track.trackId);
+      }
+      error = 'Не удалось изменить «Мне нравится»';
+      notifyListeners();
+      await diagLog('LIKE_ERROR $e');
+    }
+  }
+
+  Future<void> playQueue(
+    List<YmTrack> tracks,
+    int start, {
+    bool wave = false,
+  }) async {
+    if (tracks.isEmpty) return;
+    await diagLog('QUEUE_PLAY tracks=${tracks.length} start=$start wave=$wave');
+    // Историю догружаем в фоне: ожидание файла задерживало первый звук.
+    if (wave) unawaited(history.ensureLoaded());
+    waveMode = wave;
+    shuffle = false;
+    _preShuffle = null;
+    queue = List.of(tracks);
+    index = start.clamp(0, queue.length - 1);
+    _waveSessionId = null;
+    _waveBatchId = null;
+    _waveSeen
+      ..clear()
+      ..addAll(history.exclude())
+      ..addAll(queue.map((t) => t.trackId));
+    await _load();
+  }
+
+  void playAt(int i) {
+    if (i < 0 || i >= queue.length) return;
+    index = i;
+    _load();
+  }
+
+  void toggleShuffle() {
+    if (queue.isEmpty) return;
+    final cur = current;
+    if (!shuffle) {
+      _preShuffle = List.of(queue);
+      final rest = queue.where((t) => t.trackId != cur?.trackId).toList()
+        ..shuffle();
+      queue = [?cur, ...rest];
+      index = 0;
+      shuffle = true;
+    } else {
+      final old = _preShuffle;
+      if (old != null) {
+        queue = List.of(old);
+        final i = queue.indexWhere((t) => t.trackId == cur?.trackId);
+        index = i < 0 ? 0 : i;
+      }
+      _preShuffle = null;
+      shuffle = false;
+    }
+    notifyListeners();
+  }
+
+  void cycleRepeat() {
+    repeatMode = PlayerRepeatMode
+        .values[(repeatMode.index + 1) % PlayerRepeatMode.values.length];
+    notifyListeners();
+  }
+
+  Future<void> dislikeCurrent() async {
+    final t = current;
+    if (t == null) return;
+    if (uid != 0) {
+      try {
+        await api.dislikeTrack(uid, t);
+      } catch (e) {
+        await diagLog('DISLIKE_API_ERROR $e');
+      }
+    }
+    if (waveMode) {
+      unawaited(_feedback('dislike', seconds: _player.position.inSeconds));
+    }
+    _preShuffle?.removeWhere((x) => x.trackId == t.trackId);
+    queue.removeAt(index);
+    _waveSeen.remove(t.trackId);
+    if (queue.isEmpty) {
+      await _player.stop();
+      index = 0;
+      notifyListeners();
+      return;
+    }
+    if (index >= queue.length) index = 0;
+    if (waveMode && index >= queue.length - 2) {
+      await _moreWave();
+      if (index >= queue.length) index = 0;
+    }
+    await _load();
+  }
+
+  Future<void> playWave() async {
+    await diagLog('WAVE_START');
+    loading = true;
+    error = null;
+    notifyListeners();
+    try {
+      await history.ensureLoaded();
+      final batch = await _waveStartFiltered(12, history.exclude());
+      final tracks = batch.tracks;
+      if (tracks.isEmpty) {
+        error = 'Поток пуст';
+        return;
+      }
+      waveMode = true;
+      shuffle = false;
+      _preShuffle = null;
+      queue = tracks;
+      index = 0;
+      _waveSessionId = batch.sessionId;
+      _waveBatchId = batch.batchId;
+      _waveSeen
+        ..clear()
+        ..addAll(history.exclude())
+        ..addAll(tracks.map((t) => t.trackId));
+      await _load();
+    } catch (e) {
+      error = 'Не удалось запустить поток: $e';
+      await diagLog('WAVE_ERROR $e');
+    } finally {
+      loading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Новая сессия потока без треков, которые уже звучали.
+  ///
+  /// Если исключений накопилось слишком много и сервер почти не даёт
+  /// новинок, пробуем более узкую выборку — так поток не заканчивается.
+  Future<YmWaveBatch> _waveStartFiltered(
+    int target,
+    List<String> exclude,
+  ) async {
+    await _settingsReady;
+    final keep = waveFilters.accepts;
+    final seeds = waveFilters.rotorSeeds;
+    var batch = await api.waveStart(
+      target: target,
+      exclude: exclude,
+      keep: keep,
+      seeds: seeds,
+    );
+    var fresh = batch.tracks
+        .where((t) => !history.contains(t.trackId))
+        .toList();
+    if (fresh.length < 4 && exclude.length > 80) {
+      try {
+        final retry = await api.waveStart(
+          target: target,
+          exclude: exclude.sublist(exclude.length - 80),
+          keep: keep,
+          seeds: seeds,
+        );
+        final more = retry.tracks
+            .where((t) => !history.contains(t.trackId))
+            .toList();
+        if (more.length > fresh.length) {
+          batch = retry;
+          fresh = more;
+        }
+      } catch (e) {
+        await diagLog('WAVE_RETRY_ERROR $e');
+      }
+    }
+    // Совсем без новинок не оставляем пользователя с пустым экраном.
+    if (fresh.isEmpty) fresh = batch.tracks;
+    return YmWaveBatch(
+      sessionId: batch.sessionId,
+      batchId: batch.batchId,
+      tracks: fresh,
+      terminated: batch.terminated,
+    );
+  }
+
+  /// Свежее превью «Моего потока» для главной и экрана «Все».
+  Future<List<YmTrack>> wavePreview({int target = 12}) async {
+    await history.ensureLoaded();
+    final batch = await _waveStartFiltered(target, history.exclude());
+    return batch.tracks;
+  }
+
+  Future<void> _load() async {
+    final t = current;
+    if (t == null) return;
+    final token = ++_loadToken;
+    // Закрываем предыдущее прослушивание реальной позицией плеера.
+    final previous = _statsSession;
+    if (previous != null) {
+      final pos = _player.position > _lastPos ? _player.position : _lastPos;
+      previous.finish(seconds: pos.inSeconds);
+      _statsSession = null;
+    }
+    _switching = true;
+    _lastPos = Duration.zero;
+    loading = true;
+    error = null;
+    notifyListeners();
+    try {
+      var url = await _streamFor(t);
+      if (token != _loadToken) return;
+      try {
+        await _player.setUrl(url);
+      } catch (_) {
+        // Ссылка могла истечь — один раз пробуем получить свежую.
+        url = await _streamFor(t, refresh: true);
+        if (token != _loadToken) return;
+        await _player.setUrl(url);
+      }
+      if (token != _loadToken) return;
+      if (!_systemVolume.available) {
+        await _player.setVolume(volume);
+      }
+      _startedAt = DateTime.now();
+      unawaited(_player.play());
+      final session = stats.begin(t);
+      _statsSession = session;
+      if (t.albumId != null && (t.genre == null || t.genre!.isEmpty)) {
+        unawaited(
+          api.albumGenre(t.albumId!).then((genre) => session.setGenre(genre)),
+        );
+      }
+      if (waveMode) {
+        _waveSeen.add(t.trackId);
+        unawaited(history.remember([t.trackId]));
+        unawaited(_feedback('trackStarted'));
+      }
+      unawaited(diagLog('PLAY ${t.title} — ${t.artists}'));
+      _prefetchNext();
+    } catch (e) {
+      if (token == _loadToken) {
+        error = 'Не удалось воспроизвести: $e';
+      }
+      unawaited(diagLog('PLAY_ERROR $e'));
+    } finally {
+      if (token == _loadToken) {
+        loading = false;
+        _switching = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Ссылка на поток из кэша или запросом. Повторные вызовы для одного
+  /// трека объединяются, чтобы не дублировать сеть.
+  Future<String> _streamFor(YmTrack track, {bool refresh = false}) {
+    final key = track.trackId;
+    if (!refresh) {
+      final hit = _streamCache[key];
+      if (hit != null && !hit.expired) return Future<String>.value(hit.url);
+      final pending = _streamPending[key];
+      if (pending != null) return pending;
+    }
+    final future = api.streamUrl(track);
+    _streamPending[key] = future;
+    future
+        .then((url) {
+          if (_streamCache.length >= _streamCacheLimit) {
+            _streamCache.remove(_streamCache.keys.first);
+          }
+          _streamCache[key] = _CachedStream(
+            url,
+            DateTime.now().add(_streamTtl),
+          );
+        })
+        .whenComplete(() {
+          if (identical(_streamPending[key], future)) {
+            _streamPending.remove(key);
+          }
+        });
+    return future;
+  }
+
+  /// Подогревает ссылку на трек, чтобы включение было почти мгновенным.
+  void warmStream(YmTrack track) {
+    final hit = _streamCache[track.trackId];
+    if (hit != null && !hit.expired) return;
+    if (_streamPending.containsKey(track.trackId)) return;
+    unawaited(
+      _streamFor(track).then<void>((_) {}).catchError((Object e) {
+        unawaited(diagLog('WARM_ERROR ${track.trackId} $e'));
+      }),
+    );
+  }
+
+  void _prefetchNext() {
+    if (queue.length < 2) return;
+    final cur = current;
+    final steps = queue.length >= 3 ? 2 : 1;
+    for (var step = 1; step <= steps; step++) {
+      final next = queue[(index + step) % queue.length];
+      if (next.trackId == cur?.trackId) continue;
+      warmStream(next);
+    }
+  }
+
+  Future<void> _feedback(String type, {int? seconds, YmTrack? track}) async {
+    if (!waveMode || _waveSessionId == null) return;
+    final t = track ?? current;
+    if (t == null) return;
+    await api.waveFeedback(
+      _waveSessionId!,
+      batchId: _waveBatchId,
+      type: type,
+      track: t,
+      seconds: seconds ?? _player.position.inSeconds,
+    );
+  }
+
+  Future<void> _moreWave() async {
+    if (_waveFetching) return;
+    _waveFetching = true;
+    await _settingsReady;
+    await history.ensureLoaded();
+    final excluded = <String>{..._waveSeen, ...queue.map((t) => t.trackId)};
+    try {
+      if (_waveSessionId != null) {
+        final batch = await api.waveContinue(
+          _waveSessionId!,
+          queue: [...excluded],
+          target: 8,
+          maxRounds: 1,
+          keep: waveFilters.accepts,
+        );
+        _waveBatchId = batch.batchId ?? _waveBatchId;
+        final fresh = batch.tracks
+            .where(
+              (t) =>
+                  !_waveSeen.contains(t.trackId) &&
+                  !history.contains(t.trackId),
+            )
+            .toList();
+        if (fresh.isNotEmpty) {
+          _waveSeen.addAll(fresh.map((t) => t.trackId));
+          queue = [...queue, ...fresh];
+          await diagLog(
+            'WAVE_MORE added=${fresh.length} queue=${queue.length}',
+          );
+          notifyListeners();
+          return;
+        }
+      }
+      // Сессия закончилась или не выдала новых треков — начинаем новую,
+      // передавая всё, что уже звучало, чтобы не повторяться.
+      final batch = await _waveStartFiltered(12, excluded.toList());
+      _waveSessionId = batch.sessionId;
+      _waveBatchId = batch.batchId;
+      var fresh = batch.tracks
+          .where(
+            (t) =>
+                !_waveSeen.contains(t.trackId) && !history.contains(t.trackId),
+          )
+          .toList();
+      // Rotor иногда предлагает только уже знакомые треки. Лучше повторить
+      // их, чем оставить очередь без продолжения — но не дублируем то,
+      // что прямо сейчас играет в очереди.
+      if (fresh.isEmpty) {
+        fresh = batch.tracks
+            .where((t) => !queue.any((q) => q.trackId == t.trackId))
+            .toList();
+      }
+      if (fresh.isEmpty) return;
+      _waveSeen.addAll(fresh.map((t) => t.trackId));
+      queue = [...queue, ...fresh];
+      await diagLog('WAVE_RESET added=${fresh.length} queue=${queue.length}');
+      notifyListeners();
+    } catch (e) {
+      await diagLog('WAVE_MORE_ERROR $e');
+    } finally {
+      _waveFetching = false;
+    }
+  }
+
+  void toggle() {
+    if (_player.playing) {
+      _player.pause();
+    } else {
+      if (_player.processingState == ProcessingState.completed) {
+        _player.seek(Duration.zero);
+      }
+      _player.play();
+    }
+    notifyListeners();
+  }
+
+  Future<void> next({bool auto = false}) async {
+    if (queue.isEmpty) return;
+    await diagLog('NEXT auto=$auto index=$index queue=${queue.length}');
+    if (auto && repeatMode == PlayerRepeatMode.one && !waveMode) {
+      final track = current;
+      if (track != null) {
+        _statsSession?.finish(
+          seconds: (_player.duration ?? track.duration).inSeconds,
+          completed: true,
+        );
+        _statsSession = stats.begin(track);
+      }
+      await _player.seek(Duration.zero);
+      unawaited(_player.play());
+      _startedAt = DateTime.now();
+      return;
+    }
+    if (auto &&
+        !waveMode &&
+        index >= queue.length - 1 &&
+        repeatMode != PlayerRepeatMode.all) {
+      return;
+    }
+    if (!auto &&
+        index >= queue.length - 1 &&
+        repeatMode != PlayerRepeatMode.all &&
+        !waveMode) {
+      return;
+    }
+    if (waveMode) {
+      unawaited(_feedback(auto ? 'trackFinished' : 'skip'));
+    }
+    if (waveMode && index >= queue.length - 4) {
+      // Догружаем следующую партию в фоне, не задерживая переключение.
+      unawaited(_moreWave());
+    }
+    index = (index + 1) % queue.length;
+    await _load();
+  }
+
+  Future<void> prev() async {
+    if (queue.isEmpty) return;
+    // Как в Spotify: сначала перематываем текущий трек в начало.
+    if (_player.position > const Duration(seconds: 3)) {
+      await _player.seek(Duration.zero);
+      return;
+    }
+    index = (index - 1 + queue.length) % queue.length;
+    await _load();
+  }
+
+  Future<void> seek(Duration d) async {
+    await diagLog('SEEK ${d.inMilliseconds}ms duration=${_player.duration}');
+    await _player.seek(d);
+  }
+
+  Future<void> setVolume(double v) async {
+    final target = v.clamp(0.0, 1.0);
+    volume = target;
+    _rememberAudible(target);
+    notifyListeners();
+    if (_systemVolume.available) {
+      await _systemVolume.write(target);
+    } else {
+      await _player.setVolume(target);
+      _settings?.setVolume(target);
+    }
+  }
+
+  /// Кнопка «динамик»: выключает звук и возвращает прежний уровень.
+  Future<void> toggleMute() async {
+    if (volume <= 0.001) {
+      await setVolume(_lastAudible <= 0.001 ? 1.0 : _lastAudible);
+    } else {
+      _rememberAudible(volume);
+      await setVolume(0);
+    }
+  }
+
+  void _rememberAudible(double v) {
+    if (v > 0.01) _lastAudible = v.clamp(0.0, 1.0);
+  }
+
+  Future<void> _initSystemVolume() async {
+    final v = await _systemVolume.read();
+    if (_disposed || v == null) return;
+    volume = v.clamp(0.0, 1.0);
+    _rememberAudible(volume);
+    notifyListeners();
+  }
+
+  void _onSystemVolume(double v) {
+    if (_disposed) return;
+    final next = v.clamp(0.0, 1.0);
+    if ((next - volume).abs() < 0.004) return;
+    volume = next;
+    _rememberAudible(volume);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _sleepTimer?.cancel();
+    final pos = _player.position > _lastPos ? _player.position : _lastPos;
+    _statsSession?.finish(seconds: pos.inSeconds);
+    _statsSession = null;
+    unawaited(stats.flush());
+    unawaited(_settings?.flush() ?? Future<void>.value());
+    _volumeSub?.cancel();
+    _player.dispose();
+    super.dispose();
+  }
+}
+
+class _CachedStream {
+  const _CachedStream(this.url, this.validUntil);
+
+  final String url;
+  final DateTime validUntil;
+
+  bool get expired => DateTime.now().isAfter(validUntil);
+}

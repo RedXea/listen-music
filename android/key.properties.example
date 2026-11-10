@@ -1,0 +1,6 @@
+# Скопируйте в android/key.properties и заполните своими значениями.
+# Файл key.properties и *.jks не попадают в git.
+storePassword=CHANGE_ME
+keyPassword=CHANGE_ME
+keyAlias=listenmusic
+storeFile=D:/keys/listenmusic-release.jks

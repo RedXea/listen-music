@@ -1,0 +1,34 @@
+name: Windows Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter build windows --release
+
+      - name: Упаковка
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value.Split('+')[0]
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path 'build/windows/x64/runner/Release/*' -DestinationPath "dist/ListenMusic-v$version-windows.zip" -CompressionLevel Optimal
+          Get-FileHash "dist/ListenMusic-v$version-windows.zip" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  ListenMusic-v$version-windows.zip" } |
+            Set-Content -Path dist/SHA256SUMS-windows.txt -Encoding ascii
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: dist/*
+          if-no-files-found: error
