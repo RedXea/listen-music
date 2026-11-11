@@ -92,9 +92,9 @@ BEGIN
             VALUE "CompanyName", "com.ymusic" "\0"
             VALUE "FileDescription", "Listen Music" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "yandex_music_player" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.ymusic. All rights reserved." "\0"
-            VALUE "OriginalFilename", "yandex_music_player.exe" "\0"
+            VALUE "InternalName", "Listen Music" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 mellroot. All rights reserved." "\0"
+            VALUE "OriginalFilename", "Listen Music.exe" "\0"
             VALUE "ProductName", "Listen Music" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END

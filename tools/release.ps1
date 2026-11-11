@@ -79,7 +79,7 @@ Write-Host "APK -> $apkOut" -ForegroundColor Cyan
 $zipOut = $null
 if (-not $SkipWindows) {
   # Windows-сборка падает, если приложение запущено: exe и DLL заблокированы.
-  $running = Get-Process yandex_music_player -ErrorAction SilentlyContinue
+  $running = Get-Process | Where-Object { $_.ProcessName -in @('Listen Music', 'listen_music', 'yandex_music_player') }
   if ($running) {
     Write-Step 'Останавливаю запущенное приложение'
     $running | Stop-Process -Force
@@ -94,6 +94,11 @@ if (-not $SkipWindows) {
 
   $zipOut = Join-Path $dist "ListenMusic-v$version-windows.zip"
   if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
+
+  # В релиз идёт только «Listen Music.exe»; служебная копия с именем
+  # CMake-цели нужна для flutter run и в архив не попадает.
+  $serviceExe = Join-Path $release 'listen_music.exe'
+  if (Test-Path $serviceExe) { Remove-Item -Force $serviceExe }
   Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zipOut -CompressionLevel Optimal
   Write-Host "ZIP -> $zipOut" -ForegroundColor Cyan
 }

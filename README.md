@@ -13,7 +13,7 @@
   и откройте файл. Android попросит разрешить установку из этого источника.
   Требуется Android 7.0 и новее.
 - **Windows**: скачайте `ListenMusic-windows.zip`, распакуйте в любую папку и
-  запустите `yandex_music_player.exe`. Требуется Windows 10/11 x64.
+  запустите `Listen Music.exe`. Требуется Windows 10/11 x64.
 
 Релизы подписаны ключом проекта, поэтому новые версии устанавливаются поверх
 старых без удаления приложения и потери настроек.
@@ -216,7 +216,7 @@ flutter build windows --release
 APK: `build\app\outputs\flutter-apk\app-release.apk` (или
 `app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`,
 `app-x86_64-release.apk` после `--split-per-abi`).
-Windows: `build\windows\x64\runner\Release\yandex_music_player.exe`.
+Windows: `build\windows\x64\runner\Release\Listen Music.exe`.
 
 Иконка уведомления и кнопок плеера находится по имени в рантайме, поэтому
 она перечислена в `android/app/src/main/res/raw/keep.xml` — иначе оптимизация
@@ -274,7 +274,7 @@ dart run server/download_server.dart
 
 - `site/public/downloads/ListenMusic.apk` — APK для Android;
 - `site/public/downloads/ListenMusic-windows.zip` — архив портативной
-  Windows-сборки (распаковать и запустить `yandex_music_player.exe`).
+  Windows-сборки (распаковать и запустить `Listen Music.exe`).
 
 Перед Windows-сборкой скрипт закрывает запущенное приложение, иначе сборка
 падает на заблокированных `WebView2Loader.dll` и exe. Флаги `-SkipApk` и
@@ -314,7 +314,7 @@ dart run server/download_server.dart
 3. Открыть `https://ya.ru/device`, ввести код и подтвердить вход.
 4. Приложение само дождётся токена и откроет главный экран.
 
-Сессия сохраняется в `%APPDATA%\com.ymusic\yandex_music_player\ymusic\session.json`.
+Сессия сохраняется в `%APPDATA%\com.ymusic\Listen Music\ymusic\session.json`.
 
 ## Как устроено
 

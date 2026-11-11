@@ -1,4 +1,4 @@
-﻿# Сборка обеих платформ и подготовка файлов для лендинга.
+# Сборка обеих платформ и подготовка файлов для лендинга.
 #
 #   powershell -ExecutionPolicy Bypass -File tools/package.ps1
 #   powershell -ExecutionPolicy Bypass -File tools/package.ps1 -SkipApk
@@ -31,7 +31,7 @@ function Write-Step([string]$text) {
 
 # Windows-сборка падает, если приложение уже запущено: exe и DLL заблокированы.
 if (-not $SkipWindows) {
-  $running = Get-Process yandex_music_player -ErrorAction SilentlyContinue
+  $running = Get-Process | Where-Object { $_.ProcessName -in @('Listen Music', 'listen_music', 'yandex_music_player') }
   if ($running -and -not $KeepAppRunning) {
     Write-Step "Останавливаю запущенное приложение"
     $running | Stop-Process -Force
@@ -68,9 +68,14 @@ if (-not $SkipWindows) {
   $zip = Join-Path $downloads 'ListenMusic-windows.zip'
   if (Test-Path $zip) { Remove-Item -Force $zip }
 
+  # В релиз идёт только «Listen Music.exe»; служебная копия с именем
+  # CMake-цели нужна для flutter run и в архив не попадает.
+  $serviceExe = Join-Path $release 'listen_music.exe'
+  if (Test-Path $serviceExe) { Remove-Item -Force $serviceExe }
+
   Write-Step "Упаковываю Windows-сборку в ZIP"
   # Compress-Archive кладёт файлы в корень архива, поэтому распакованный
-  # yandex_music_player.exe лежит рядом с data\ и DLL.
+  # Listen Music.exe лежит рядом с data\ и DLL.
   Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zip -CompressionLevel Optimal
   $sizeMb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
   Write-Host "ZIP -> $zip ($sizeMb МБ)" -ForegroundColor Cyan
