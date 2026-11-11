@@ -7,6 +7,7 @@ import '../core/app_settings.dart';
 import '../core/diag.dart';
 import '../core/listening_stats.dart';
 import '../core/models.dart';
+import '../core/player_style.dart';
 import '../core/system_volume.dart';
 import '../core/wave_filters.dart';
 import '../core/wave_history.dart';
@@ -132,6 +133,9 @@ class PlayerController extends ChangeNotifier {
   /// Какие треки играть в «Моём потоке». Меняется из листа «Настроить».
   WaveFilters waveFilters = const WaveFilters();
 
+  /// Оформление полноэкранного плеера: обложка, фон, акцент.
+  PlayerStyle playerStyle = PlayerStyle.defaults;
+
   /// Растёт при смене фильтров — главная перезагружает превью потока.
   int waveFiltersRevision = 0;
 
@@ -246,6 +250,17 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Применяет оформление плеера и сохраняет его в настройках.
+  ///
+  /// Вызывается из листа «Оформление плеера» на каждый сдвиг ползунка,
+  /// поэтому сравнение с текущим значением отсекает лишние перерисовки.
+  void setPlayerStyle(PlayerStyle style) {
+    if (style == playerStyle) return;
+    playerStyle = style;
+    _settings?.setPlayerStyle(style);
+    notifyListeners();
+  }
+
   void bumpLibrary() {
     libraryRevision++;
     notifyListeners();
@@ -256,6 +271,7 @@ class PlayerController extends ChangeNotifier {
     if (settings == null || _disposed) return;
     _settings = settings;
     waveFilters = settings.waveFilters;
+    playerStyle = settings.playerStyle;
     final saved = settings.volume;
     volume = saved;
     _lastAudible = saved > 0.01 ? saved : 1.0;

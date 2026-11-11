@@ -9,11 +9,13 @@ import 'package:flutter/scheduler.dart';
 import '../core/audio_visualizer.dart';
 import '../core/diag.dart';
 import '../core/models.dart';
+import '../core/player_style.dart';
 import '../core/track_palette.dart';
 import 'artist_screen.dart';
 import 'equalizer_sheet.dart';
 import 'lyrics_sheet.dart';
 import 'player_controller.dart';
+import 'player_style_sheet.dart';
 import 'playlist_picker.dart';
 import 'queue_sheet.dart';
 import 'similar_screen.dart';
@@ -173,46 +175,53 @@ class _FullPlayerState extends State<FullPlayer> {
             body: Center(child: Text('Ничего не играет')),
           );
         }
+        final style = controller.playerStyle;
         return TweenAnimationBuilder<TrackPalette>(
           tween: _PaletteTween(begin: _palette, end: _palette),
           duration: const Duration(milliseconds: 620),
           curve: Curves.easeOutCubic,
-          builder: (context, palette, _) => Scaffold(
-            backgroundColor: _panelColor,
-            body: Stack(
-              fit: StackFit.expand,
-              children: [
-                _ReactiveBackdrop(
-                  controller: controller,
-                  track: track,
-                  glow: _glow,
-                  palette: palette,
-                ),
-                SafeArea(
-                  bottom: false,
-                  child: LayoutBuilder(
-                    builder: (context, box) {
-                      final wide = box.maxWidth >= 760;
-                      return wide
-                          ? _wideLayout(context, track, palette)
-                          : _phoneLayout(context, track, box, palette);
-                    },
+          builder: (context, raw, _) {
+            // Акцент пользователя накладывается поверх палитры обложки:
+            // фон, свечения и кнопки остаются «своими», но в выбранном цвете.
+            final palette = style.tint(raw);
+            return Scaffold(
+              backgroundColor: _panelColor,
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _ReactiveBackdrop(
+                    controller: controller,
+                    track: track,
+                    glow: _glow,
+                    palette: palette,
+                    style: style,
                   ),
-                ),
-                Positioned(
-                  top: MediaQuery.paddingOf(context).top + 4,
-                  right: 8,
-                  child: SpIconButton(
-                    icon: Icons.more_horiz,
-                    tooltip: 'Ещё',
-                    iconSize: 24,
-                    color: Colors.white.withValues(alpha: 0.62),
-                    onPressed: () => _showMenu(context, track),
+                  SafeArea(
+                    bottom: false,
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        final wide = box.maxWidth >= 760;
+                        return wide
+                            ? _wideLayout(context, track, palette, style)
+                            : _phoneLayout(context, track, box, palette, style);
+                      },
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
+                  Positioned(
+                    top: MediaQuery.paddingOf(context).top + 4,
+                    right: 8,
+                    child: SpIconButton(
+                      icon: Icons.more_horiz,
+                      tooltip: 'Ещё',
+                      iconSize: 24,
+                      color: Colors.white.withValues(alpha: 0.62),
+                      onPressed: () => _showMenu(context, track),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         );
       },
     );
@@ -223,6 +232,7 @@ class _FullPlayerState extends State<FullPlayer> {
     YmTrack track,
     BoxConstraints box,
     TrackPalette palette,
+    PlayerStyle style,
   ) {
     final safe = MediaQuery.paddingOf(context);
     return Column(
@@ -245,6 +255,7 @@ class _FullPlayerState extends State<FullPlayer> {
                       size: cover,
                       glow: _glow,
                       palette: palette,
+                      style: style,
                     ),
                     const SizedBox(height: 18),
                     _LikeOrb(
@@ -273,6 +284,7 @@ class _FullPlayerState extends State<FullPlayer> {
     BuildContext context,
     YmTrack track,
     TrackPalette palette,
+    PlayerStyle style,
   ) {
     final size = MediaQuery.sizeOf(context);
     final cover = math.min(size.height * 0.52, 400.0);
@@ -290,6 +302,7 @@ class _FullPlayerState extends State<FullPlayer> {
                   size: cover,
                   glow: _glow,
                   palette: palette,
+                  style: style,
                 ),
                 const SizedBox(height: 24),
                 _LikeOrb(
@@ -406,6 +419,8 @@ class _FullPlayerState extends State<FullPlayer> {
                 progress: progress,
                 seed: track.id + track.title.hashCode,
                 height: 28,
+                playedColor:
+                    controller.playerStyle.accentColor ?? SpColor.greenBright,
                 onSeek: (fraction) {
                   if (maxMs <= 0) return;
                   controller.seek(
@@ -635,6 +650,21 @@ class _FullPlayerState extends State<FullPlayer> {
                 onTap: () {
                   Navigator.of(sheetContext).pop();
                   controller.dislikeCurrent();
+                },
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.palette_outlined,
+                  color: SpColor.textSecondary,
+                ),
+                title: const Text('Оформление плеера'),
+                subtitle: const Text(
+                  'Обложка, цвета и фон',
+                  style: TextStyle(fontSize: 11.5, color: SpColor.textMuted),
+                ),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  showPlayerStyleSheet(context, controller);
                 },
               ),
               ListTile(
@@ -931,6 +961,7 @@ class _BigCover extends StatefulWidget {
     required this.size,
     required this.glow,
     required this.palette,
+    required this.style,
   });
 
   final PlayerController controller;
@@ -938,6 +969,7 @@ class _BigCover extends StatefulWidget {
   final double size;
   final ValueListenable<_GlowState> glow;
   final TrackPalette palette;
+  final PlayerStyle style;
 
   @override
   State<_BigCover> createState() => _BigCoverState();
@@ -1008,11 +1040,15 @@ class _BigCoverState extends State<_BigCover>
   Widget build(BuildContext context) {
     final track = widget.track;
     final size = widget.size;
+    final style = widget.style;
     final url = track.coverUrl('700x700');
     final fallback = Container(
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
+      decoration: BoxDecoration(
+        shape: style.coverShape == CoverShape.circle
+            ? BoxShape.circle
+            : BoxShape.rectangle,
+        borderRadius: coverShapeRadius(style.coverShape, size),
+        gradient: const LinearGradient(
           colors: [Color(0xFF2A2444), Color(0xFF17131F)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -1023,7 +1059,8 @@ class _BigCoverState extends State<_BigCover>
       ),
     );
     final angle = (_dx / size).clamp(-0.35, 0.35);
-    final art = ClipOval(
+    final art = ClipPath(
+      clipper: _CoverClipper(style.coverShape, size),
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 340),
         switchInCurve: Curves.easeOutCubic,
@@ -1079,25 +1116,32 @@ class _BigCoverState extends State<_BigCover>
               final pulse = (math.pow(beat, 0.72) * 0.94 + level * 0.06)
                   .clamp(0.0, 1.0)
                   .toDouble();
+              // «Сила пульсации» из настроек: 0 — обложка стоит на месте,
+              // 1 — обычная реакция на удар.
+              final strength = style.pulse;
+              final bounce = pulse * strength;
               final accent = widget.palette.accent;
-              // Обводки нет: обложка — просто круглая пластинка, а ритм
-              // читается по её размеру и мягкому свечению вокруг.
+              // Обводки нет: обложка — просто пластинка (или карточка),
+              // а ритм читается по её размеру и мягкому свечению вокруг.
               return Transform.scale(
-                scale: 1 + 0.055 * pulse,
+                scale: 1 + 0.055 * bounce,
                 child: Container(
                   width: size,
                   height: size,
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
+                    shape: style.coverShape == CoverShape.circle
+                        ? BoxShape.circle
+                        : BoxShape.rectangle,
+                    borderRadius: coverShapeRadius(style.coverShape, size),
                     color: const Color(0xFF0B0B0C),
                     // Тень пульсирует вместе с басом, но с умеренным blur:
                     // на каждом кадре размытие большого круга стоит дорого,
                     // а визуально разница почти незаметна.
                     boxShadow: [
                       BoxShadow(
-                        color: accent.withValues(alpha: 0.20 + 0.46 * pulse),
-                        blurRadius: 22 + 38 * pulse,
-                        spreadRadius: 1 + 4 * pulse,
+                        color: accent.withValues(alpha: 0.20 + 0.46 * bounce),
+                        blurRadius: 22 + 38 * bounce,
+                        spreadRadius: 1 + 4 * bounce,
                       ),
                       const BoxShadow(
                         color: Color(0x8C000000),
@@ -1110,14 +1154,17 @@ class _BigCoverState extends State<_BigCover>
                 ),
               );
             },
-            // Узкий тёмный зазор, чтобы круглая обложка читалась как
-            // пластинка, но не «тонула» в толстой рамке. Вращение идёт
-            // отдельным слоем: текстура обложки не перерисовывается.
+            // Узкий тёмный зазор, чтобы обложка читалась как пластинка,
+            // но не «тонула» в толстой рамке. Вращение идёт отдельным слоем:
+            // текстура обложки не перерисовывается.
             child: Padding(
               padding: EdgeInsets.all(size * 0.018),
-              child: ClipOval(
+              child: ClipPath(
+                clipper: _CoverClipper(style.coverShape, size),
                 child: RepaintBoundary(
-                  child: RotationTransition(turns: _spin, child: art),
+                  child: style.coverSpin
+                      ? RotationTransition(turns: _spin, child: art)
+                      : art,
                 ),
               ),
             ),
@@ -1226,12 +1273,14 @@ class _ReactiveBackdrop extends StatefulWidget {
     required this.track,
     required this.glow,
     required this.palette,
+    required this.style,
   });
 
   final PlayerController controller;
   final YmTrack track;
   final ValueNotifier<_GlowState> glow;
   final TrackPalette palette;
+  final PlayerStyle style;
 
   @override
   State<_ReactiveBackdrop> createState() => _ReactiveBackdropState();
@@ -1633,7 +1682,12 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: CustomPaint(
-        painter: _BackdropPainter(_glow, widget.palette, _lowPower),
+        painter: _BackdropPainter(
+          _glow,
+          widget.palette,
+          _lowPower,
+          widget.style,
+        ),
         child: const SizedBox.expand(),
       ),
     );
@@ -1641,12 +1695,13 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
 }
 
 class _BackdropPainter extends CustomPainter {
-  _BackdropPainter(this.glow, this.palette, this.lowPower)
+  _BackdropPainter(this.glow, this.palette, this.lowPower, this.style)
     : super(repaint: glow);
 
   final ValueListenable<_GlowState> glow;
   final TrackPalette palette;
   final bool lowPower;
+  final PlayerStyle style;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1658,11 +1713,22 @@ class _BackdropPainter extends CustomPainter {
     final rect = Offset.zero & size;
 
     final live = s.live;
-    final bass = live ? s.bass.clamp(0.0, 1.0) : 0.0;
-    final mid = live ? s.mid.clamp(0.0, 1.0) : 0.0;
-    final high = live ? s.high.clamp(0.0, 1.0) : 0.0;
-    final level = live ? s.level.clamp(0.0, 1.0) : 0.0;
-    final beat = live ? s.beat.clamp(0.0, 1.0) : 0.0;
+    // «Сила реакции» из настроек ослабляет или усиливает все движения
+    // фона разом: 0 — спокойная картинка, 1 — как задумано, 1.5 — ярче.
+    final react = style.reaction;
+    final bass = live ? (s.bass * react).clamp(0.0, 1.0) : 0.0;
+    final mid = live ? (s.mid * react).clamp(0.0, 1.0) : 0.0;
+    final high = live ? (s.high * react).clamp(0.0, 1.0) : 0.0;
+    final level = live ? (s.level * react).clamp(0.0, 1.0) : 0.0;
+    final beat = live ? (s.beat * react).clamp(0.0, 1.0) : 0.0;
+
+    // Свой фон вместо палитры обложки: сплошной цвет или градиент из
+    // настроек. Реакция на музыку остаётся, но рисуется мягче и в цвете
+    // акцента, чтобы выбранные цвета не «перекрашивались» обложкой.
+    if (style.background != PlayerBackground.cover) {
+      _paintCustomBackground(canvas, size, s, bass, mid, level, beat);
+      return;
+    }
 
     // Основа: тёмный градиент, сверху подкрашенный обложкой, в середине —
     // вторым её оттенком. Поэтому фон не однотонный даже без движения.
@@ -1774,13 +1840,14 @@ class _BackdropPainter extends CustomPainter {
 
     // Кольца от реальных басовых ударов — двумя оттенками по очереди.
     if (live) {
-      _ring(canvas, coverCenter, shortest, 1 - s.beat, s.beat, palette.glow);
+      final previous = (s.previousBeat * react).clamp(0.0, 1.0);
+      _ring(canvas, coverCenter, shortest, 1 - beat, beat, palette.glow);
       _ring(
         canvas,
         coverCenter,
         shortest,
-        1 - s.previousBeat,
-        s.previousBeat,
+        1 - previous,
+        previous,
         palette.accentAlt,
       );
     }
@@ -1805,6 +1872,82 @@ class _BackdropPainter extends CustomPainter {
           end: Alignment.bottomCenter,
           colors: [Color(0x00000000), Color(0x00000000), Color(0x5C000000)],
           stops: [0.0, 0.62, 1.0],
+        ).createShader(rect),
+    );
+  }
+
+  /// Фон из настроек: сплошной цвет или градиент плюс мягкие пятна
+  /// в акцентном цвете. Здесь нет лучей и колец — выбранный цвет должен
+  /// оставаться главным, а реакция на музыку лишь слегка «дышит».
+  void _paintCustomBackground(
+    Canvas canvas,
+    Size size,
+    _GlowState s,
+    double bass,
+    double mid,
+    double level,
+    double beat,
+  ) {
+    final w = size.width;
+    final h = size.height;
+    final shortest = math.min(w, h);
+    final rect = Offset.zero & size;
+    final top = style.topColor;
+    final bottom = style.bottomColor;
+
+    if (style.background == PlayerBackground.solid) {
+      canvas.drawRect(rect, Paint()..color = top);
+    } else {
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [top, bottom],
+          ).createShader(rect),
+      );
+    }
+
+    if (!s.live || style.reaction <= 0.001) return;
+
+    // Свечение берём из акцента, а если он не выбран — из самого фона,
+    // чтобы пятна не спорили с пользовательскими цветами.
+    final glow =
+        style.accentColor ?? Color.lerp(top, Colors.white, 0.32) ?? top;
+    final driftX = math.sin(s.phase * 0.62) * w * 0.06;
+    final driftY = math.cos(s.phase * 0.47) * h * 0.04;
+
+    _glowAt(
+      canvas,
+      Offset(w * 0.5, h * 0.34),
+      shortest * (0.44 + 0.20 * beat),
+      glow.withValues(
+        alpha: (0.04 + 0.05 * level + 0.20 * beat).clamp(0.0, 0.32),
+      ),
+    );
+    _glowAt(
+      canvas,
+      Offset(w * 0.14 + driftX, h * 0.68 + driftY),
+      shortest * (0.34 + 0.16 * bass),
+      glow.withValues(alpha: (0.03 + 0.09 * bass).clamp(0.0, 0.16)),
+    );
+    _glowAt(
+      canvas,
+      Offset(w * 0.88 - driftX, h * 0.18 - driftY),
+      shortest * (0.30 + 0.14 * mid),
+      glow.withValues(alpha: (0.02 + 0.07 * mid).clamp(0.0, 0.13)),
+    );
+
+    // Мягкая виньетка: нижняя панель и подписи остаются читаемыми.
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x00000000), Color(0x00000000), Color(0x4D000000)],
+          stops: [0.0, 0.64, 1.0],
         ).createShader(rect),
     );
   }
@@ -1890,5 +2033,56 @@ class _BackdropPainter extends CustomPainter {
   bool shouldRepaint(_BackdropPainter oldDelegate) =>
       oldDelegate.glow != glow ||
       oldDelegate.palette != palette ||
-      oldDelegate.lowPower != lowPower;
+      oldDelegate.lowPower != lowPower ||
+      oldDelegate.style != style;
+}
+
+/// Скругление обложки для выбранной формы. Для круга скругление не нужно:
+/// `BoxDecoration` с `BoxShape.circle` не принимает borderRadius.
+BorderRadius? coverShapeRadius(CoverShape shape, double size) {
+  switch (shape) {
+    case CoverShape.circle:
+      return null;
+    case CoverShape.rounded:
+      return BorderRadius.circular(size * 0.14);
+    case CoverShape.square:
+      return BorderRadius.circular(size * 0.03);
+  }
+}
+
+/// Обрезка обложки под выбранную форму: круг, скруглённый квадрат или
+/// почти квадрат. `ClipPath` дешевле, чем несколько разных виджетов,
+/// и одинаково работает для картинки и заглушки.
+class _CoverClipper extends CustomClipper<Path> {
+  _CoverClipper(this.shape, this.size);
+
+  final CoverShape shape;
+  final double size;
+
+  @override
+  Path getClip(Size s) {
+    final rect = Offset.zero & s;
+    switch (shape) {
+      case CoverShape.circle:
+        return Path()..addOval(rect);
+      case CoverShape.rounded:
+        return Path()..addRRect(
+          RRect.fromRectAndRadius(
+            rect,
+            Radius.circular(math.min(s.shortestSide * 0.14, size * 0.14)),
+          ),
+        );
+      case CoverShape.square:
+        return Path()..addRRect(
+          RRect.fromRectAndRadius(
+            rect,
+            Radius.circular(math.min(s.shortestSide * 0.03, size * 0.03)),
+          ),
+        );
+    }
+  }
+
+  @override
+  bool shouldReclip(_CoverClipper oldClipper) =>
+      oldClipper.shape != shape || (oldClipper.size - size).abs() > 0.5;
 }

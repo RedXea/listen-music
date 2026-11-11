@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'player_style.dart';
 import 'wave_filters.dart';
 
 /// Небольшой файл настроек рядом с сессией: громкость, фильтры потока и
@@ -60,6 +61,12 @@ class AppSettings {
     return const WaveFilters();
   }
 
+  PlayerStyle get playerStyle {
+    final raw = _data['playerStyle'];
+    if (raw is Map) return PlayerStyle.fromJson(raw.cast<String, dynamic>());
+    return PlayerStyle.defaults;
+  }
+
   void setVolume(double value) {
     _data['volume'] = value.clamp(0.0, 1.0);
     _scheduleSave();
@@ -67,6 +74,11 @@ class AppSettings {
 
   void setWaveFilters(WaveFilters filters) {
     _data['waveFilters'] = filters.toJson();
+    _scheduleSave();
+  }
+
+  void setPlayerStyle(PlayerStyle style) {
+    _data['playerStyle'] = style.toJson();
     _scheduleSave();
   }
 

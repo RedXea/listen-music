@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yandex_music_player/core/app_settings.dart';
 import 'package:yandex_music_player/core/models.dart';
+import 'package:yandex_music_player/core/player_style.dart';
 import 'package:yandex_music_player/core/wave_filters.dart';
 
 YmTrack _track(
@@ -59,6 +60,28 @@ void main() {
       final settings = await AppSettings.load(file: file);
       expect(settings, isNotNull);
       expect(settings!.volume, 1.0);
+    });
+
+    test('оформление плеера переживает перезагрузку', () async {
+      final settings = await AppSettings.load(file: file);
+      const style = PlayerStyle(
+        coverShape: CoverShape.rounded,
+        coverSpin: false,
+        pulse: 0.4,
+        accent: 0xFF59C8FF,
+        background: PlayerBackground.gradient,
+        backgroundTop: 0xFF0B1C2A,
+        backgroundBottom: 0xFF04090D,
+        reaction: 0.8,
+      );
+      settings!.setPlayerStyle(style);
+      await settings.flush();
+
+      final restored = await AppSettings.load(file: file);
+      expect(restored!.playerStyle, style);
+      expect(restored.playerStyle.coverShape, CoverShape.rounded);
+      expect(restored.playerStyle.coverSpin, isFalse);
+      expect(restored.playerStyle.accent, 0xFF59C8FF);
     });
   });
 
