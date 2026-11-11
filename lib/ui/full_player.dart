@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -26,35 +25,55 @@ const Color _panelColor = Color(0xFF08090A);
 
 /// Полупрозрачная заливка нижней панели: сквозь неё виден реактивный фон,
 /// который переливается под музыку.
-const Color _panelTop = Color(0xBF08090A);
-const Color _panelBottom = Color(0xEC08090A);
+///
+/// Размытия здесь нет намеренно: `BackdropFilter` поверх анимированного фона
+/// заставляет GPU пересчитывать blur каждый кадр. Панель и без него почти
+/// непрозрачная, а на телефонах и слабых ПК разница незаметна — зато кадры
+/// перестают проваливаться.
+const Color _panelTop = Color(0xD908090A);
+const Color _panelBottom = Color(0xF208090A);
 
 Future<void> showFullPlayer(BuildContext context, PlayerController controller) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: false,
-    backgroundColor: Colors.transparent,
-    barrierColor: Colors.black87,
-    constraints: const BoxConstraints(maxWidth: double.infinity),
-    builder: (sheetContext) {
-      // useSafeArea: false strips the top padding from the sheet's
-      // MediaQuery, so the sheet's SafeArea would not see the status bar.
-      // Keep everything else (size, viewInsets) live and only restore the
-      // system padding straight from the view.
-      final media = MediaQuery.of(sheetContext);
-      final system = MediaQueryData.fromView(View.of(sheetContext));
-      return MediaQuery(
-        data: media.copyWith(
-          padding: system.padding,
-          viewPadding: system.viewPadding,
-        ),
-        child: FractionallySizedBox(
-          heightFactor: 1,
+  // Отдельный непрозрачный маршрут, а не bottom sheet: так Flutter
+  // отключает анимации и перерисовку экрана под плеером. Иначе главная
+  // продолжает крутить свои «волны» за спиной, и оба экрана рисуются
+  // одновременно — на телефоне это заметные просадки кадров.
+  return Navigator.of(context).push<void>(
+    PageRouteBuilder<void>(
+      opaque: true,
+      transitionDuration: const Duration(milliseconds: 280),
+      reverseTransitionDuration: const Duration(milliseconds: 220),
+      pageBuilder: (routeContext, animation, secondaryAnimation) {
+        // useSafeArea: false в старой шторке снимал верхний отступ, поэтому
+        // восстанавливаем системные padding прямо из view.
+        final media = MediaQuery.of(routeContext);
+        final system = MediaQueryData.fromView(View.of(routeContext));
+        return MediaQuery(
+          data: media.copyWith(
+            padding: system.padding,
+            viewPadding: system.viewPadding,
+          ),
           child: FullPlayer(controller: controller),
-        ),
-      );
-    },
+        );
+      },
+      transitionsBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.06),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    ),
   );
 }
 
@@ -828,9 +847,8 @@ class _PanelShell extends StatelessWidget {
   }
 }
 
-/// «Стеклянная» подложка панели: лёгкое затемнение с размытием того,
-/// что находится позади. Реактивный фон продолжает переливаться сквозь неё,
-/// но текст остаётся читаемым.
+/// «Стеклянная» подложка панели: затемнение, сквозь которое продолжает
+/// переливаться реактивный фон. Без BackdropFilter — он слишком дорог.
 class _PanelGlass extends StatelessWidget {
   const _PanelGlass({required this.child, this.padding});
 
@@ -839,22 +857,17 @@ class _PanelGlass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          width: double.infinity,
-          padding: padding,
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [_panelTop, _panelBottom],
-            ),
-          ),
-          child: child,
+    return Container(
+      width: double.infinity,
+      padding: padding,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [_panelTop, _panelBottom],
         ),
       ),
+      child: child,
     );
   }
 }
@@ -1077,16 +1090,19 @@ class _BigCoverState extends State<_BigCover>
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: const Color(0xFF0B0B0C),
+                    // Тень пульсирует вместе с басом, но с умеренным blur:
+                    // на каждом кадре размытие большого круга стоит дорого,
+                    // а визуально разница почти незаметна.
                     boxShadow: [
                       BoxShadow(
                         color: accent.withValues(alpha: 0.20 + 0.46 * pulse),
-                        blurRadius: 26 + 68 * pulse,
-                        spreadRadius: 1 + 8 * pulse,
+                        blurRadius: 22 + 38 * pulse,
+                        spreadRadius: 1 + 4 * pulse,
                       ),
                       const BoxShadow(
-                        color: Color(0xA6000000),
-                        blurRadius: 40,
-                        offset: Offset(0, 20),
+                        color: Color(0x8C000000),
+                        blurRadius: 28,
+                        offset: Offset(0, 14),
                       ),
                     ],
                   ),
@@ -1095,11 +1111,14 @@ class _BigCoverState extends State<_BigCover>
               );
             },
             // Узкий тёмный зазор, чтобы круглая обложка читалась как
-            // пластинка, но не «тонула» в толстой рамке.
+            // пластинка, но не «тонула» в толстой рамке. Вращение идёт
+            // отдельным слоем: текстура обложки не перерисовывается.
             child: Padding(
               padding: EdgeInsets.all(size * 0.018),
               child: ClipOval(
-                child: RotationTransition(turns: _spin, child: art),
+                child: RepaintBoundary(
+                  child: RotationTransition(turns: _spin, child: art),
+                ),
               ),
             ),
           ),
@@ -1264,6 +1283,12 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
   DateTime _lastLiveLog = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastLevelAt;
 
+  /// Автоматический «лёгкий режим»: если кадры стабильно не укладываются
+  /// в бюджет, фон переходит на 15 Гц и упрощённую отрисовку. Так слабые
+  /// телефоны не превращают плеер в слайд-шоу, а сильные видят всё.
+  bool _lowPower = false;
+  int _slowFrames = 0;
+
   // Адаптивные огибающие: системный Visualizer отдаёт сжатые значения,
   // поэтому каждый диапазон раскладываем от его тихого пола до пика.
   final _BandEnvelope _bassEnv = _BandEnvelope();
@@ -1280,6 +1305,29 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
     );
     _attach(widget.controller.player.androidAudioSessionId);
     _ticker = createTicker(_tick)..start();
+    SchedulerBinding.instance.addTimingsCallback(_onTimings);
+  }
+
+  void _onTimings(List<FrameTiming> timings) {
+    if (timings.isEmpty || _lowPower) return;
+    var total = Duration.zero;
+    for (final timing in timings) {
+      total += timing.totalSpan;
+    }
+    final avgMs = total.inMicroseconds / timings.length / 1000.0;
+    if (avgMs > 23) {
+      _slowFrames++;
+    } else if (avgMs < 17) {
+      _slowFrames = 0;
+    }
+    if (_slowFrames >= 3 && mounted) {
+      _slowFrames = 0;
+      setState(() => _lowPower = true);
+      unawaited(
+        diagLog('BACKDROP_LOW_POWER avg=${avgMs.toStringAsFixed(1)}ms'),
+      );
+      SchedulerBinding.instance.removeTimingsCallback(_onTimings);
+    }
   }
 
   Future<void> _attach(int? sessionId, {bool restart = false}) async {
@@ -1541,9 +1589,12 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
     // Фон обновляем не чаще 30 раз в секунду: градиенты и свечения
     // большие, и на слабых устройствах лишние кадры заметно греют GPU.
     // Для медленного перелива и огибающих 30 Гц визуально не отличить
-    // от 60 Гц, зато нагрузка вдвое ниже.
+    // от 60 Гц, зато нагрузка вдвое ниже. На паузе гасим ещё сильнее:
+    // плавное затухание при 5 Гц, а когда значения замерли — notifier
+    // вообще не трогаем.
     _sinceGlow += dt;
-    if (_sinceGlow >= 0.033 || !playing || _beatFlash) {
+    final minStep = playing ? (_lowPower ? 0.066 : 0.033) : 0.2;
+    if (_sinceGlow >= minStep || _beatFlash) {
       _sinceGlow = 0;
       _beatFlash = false;
       // Notifier трогаем только при заметном изменении: иначе каждый кадр
@@ -1570,6 +1621,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
 
   @override
   void dispose() {
+    SchedulerBinding.instance.removeTimingsCallback(_onTimings);
     _ticker.dispose();
     _levels?.cancel();
     _session?.cancel();
@@ -1581,7 +1633,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
   Widget build(BuildContext context) {
     return RepaintBoundary(
       child: CustomPaint(
-        painter: _BackdropPainter(_glow, widget.palette),
+        painter: _BackdropPainter(_glow, widget.palette, _lowPower),
         child: const SizedBox.expand(),
       ),
     );
@@ -1589,10 +1641,12 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
 }
 
 class _BackdropPainter extends CustomPainter {
-  _BackdropPainter(this.glow, this.palette) : super(repaint: glow);
+  _BackdropPainter(this.glow, this.palette, this.lowPower)
+    : super(repaint: glow);
 
   final ValueListenable<_GlowState> glow;
   final TrackPalette palette;
+  final bool lowPower;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1638,27 +1692,30 @@ class _BackdropPainter extends CustomPainter {
 
     // Две медленно вращающиеся полосы света: accent и accentAlt перетекают
     // друг в друга, и градиент «переливается» на протяжении трека.
-    final colorShift = 0.5 + 0.5 * math.sin(s.phase * 0.35);
-    _beam(
-      canvas,
-      size,
-      angle: s.phase * 0.85,
-      shift: Offset(driftX * 0.6, driftY),
-      color: Color.lerp(palette.accentAlt, palette.glow, colorShift * 0.55)!,
-      alpha: (0.05 + level * 0.10 + beat * 0.16).clamp(0.0, 0.32),
-    );
-    _beam(
-      canvas,
-      size,
-      angle: -s.phase * 0.58 + 1.1,
-      shift: Offset(-driftX, -driftY * 0.7),
-      color: Color.lerp(
-        palette.accent,
-        palette.accentAlt,
-        0.30 + 0.30 * colorShift,
-      )!,
-      alpha: (0.04 + level * 0.08 + beat * 0.11).clamp(0.0, 0.26),
-    );
+    // В лёгком режиме их не рисуем: это самые большие заливки на экране.
+    if (!lowPower) {
+      final colorShift = 0.5 + 0.5 * math.sin(s.phase * 0.35);
+      _beam(
+        canvas,
+        size,
+        angle: s.phase * 0.85,
+        shift: Offset(driftX * 0.6, driftY),
+        color: Color.lerp(palette.accentAlt, palette.glow, colorShift * 0.55)!,
+        alpha: (0.05 + level * 0.10 + beat * 0.16).clamp(0.0, 0.32),
+      );
+      _beam(
+        canvas,
+        size,
+        angle: -s.phase * 0.58 + 1.1,
+        shift: Offset(-driftX, -driftY * 0.7),
+        color: Color.lerp(
+          palette.accent,
+          palette.accentAlt,
+          0.30 + 0.30 * colorShift,
+        )!,
+        alpha: (0.04 + level * 0.08 + beat * 0.11).clamp(0.0, 0.26),
+      );
+    }
 
     final coverCenter = Offset(w * 0.5, h * 0.33);
 
@@ -1763,7 +1820,12 @@ class _BackdropPainter extends CustomPainter {
   }) {
     if (alpha <= 0.004) return;
     final center = Offset(size.width / 2, size.height / 2) + shift;
-    final rect = Rect.fromCircle(center: center, radius: size.longestSide);
+    final side = size.longestSide * 1.8;
+    final paintRect = Rect.fromCenter(
+      center: center,
+      width: side,
+      height: side,
+    );
     final shader = LinearGradient(
       begin: Alignment.centerLeft,
       end: Alignment.centerRight,
@@ -1773,21 +1835,16 @@ class _BackdropPainter extends CustomPainter {
         color.withValues(alpha: 0),
       ],
       stops: const [0.38, 0.5, 0.62],
-    ).createShader(rect);
+    ).createShader(paintRect);
     canvas.save();
     canvas.translate(center.dx, center.dy);
     canvas.rotate(angle);
     canvas.translate(-center.dx, -center.dy);
-    // Рисуем с запасом за края экрана: иначе у повёрнутого прямоугольника
-    // видны границы и по фону идёт диагональный шов.
-    final margin = size.longestSide;
+    // Квадрат со стороной 1.8 от длинной стороны экрана с запасом
+    // закрывает повёрнутую область. Раньше рисовали почти в 3 раза
+    // больше — это давало огромный overdraw на каждом кадре.
     canvas.drawRect(
-      Rect.fromLTWH(
-        -margin,
-        -margin,
-        size.width + margin * 2,
-        size.height + margin * 2,
-      ),
+      paintRect,
       Paint()
         ..shader = shader
         ..blendMode = BlendMode.plus,
@@ -1831,5 +1888,7 @@ class _BackdropPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BackdropPainter oldDelegate) =>
-      oldDelegate.glow != glow || oldDelegate.palette != palette;
+      oldDelegate.glow != glow ||
+      oldDelegate.palette != palette ||
+      oldDelegate.lowPower != lowPower;
 }

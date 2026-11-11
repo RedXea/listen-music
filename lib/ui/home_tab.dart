@@ -890,9 +890,30 @@ class _WaveHeroState extends State<_WaveHero>
     duration: const Duration(seconds: 16),
   )..repeat();
 
+  /// Купол перерисовывается не чаще 25 раз в секунду: размытые пятна —
+  /// дорогая растеризация, а на медленном 16-секундном цикле разницу
+  /// между 25 и 60 кадрами не видно.
+  final ValueNotifier<double> _waveFrame = ValueNotifier<double>(0);
+  Duration _lastWaveFrame = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _wave.addListener(_onWaveTick);
+  }
+
+  void _onWaveTick() {
+    final elapsed = _wave.lastElapsedDuration ?? Duration.zero;
+    if ((elapsed - _lastWaveFrame).inMilliseconds < 40) return;
+    _lastWaveFrame = elapsed;
+    _waveFrame.value = _wave.value;
+  }
+
   @override
   void dispose() {
+    _wave.removeListener(_onWaveTick);
     _wave.dispose();
+    _waveFrame.dispose();
     super.dispose();
   }
 
@@ -949,10 +970,13 @@ class _WaveHeroState extends State<_WaveHero>
                 alignment: Alignment.topCenter,
                 children: [
                   Positioned.fill(
-                    child: AnimatedBuilder(
-                      animation: _wave,
-                      builder: (context, _) =>
-                          CustomPaint(painter: _FlowPainter(_wave.value)),
+                    child: RepaintBoundary(
+                      child: AnimatedBuilder(
+                        animation: _waveFrame,
+                        builder: (context, _) => CustomPaint(
+                          painter: _FlowPainter(_waveFrame.value),
+                        ),
+                      ),
                     ),
                   ),
                   // Кнопка стоит по центру купола, как в макете: сверху и

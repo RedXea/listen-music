@@ -10,8 +10,10 @@
 namespace {
 
 // Таймер, который забирает накопленный звук из loopback-буфера.
+// 33 мс — это ~30 кадров в секунду: совпадает с частотой обновления фона
+// и не грузит UI-поток лишними событиями.
 constexpr UINT_PTR kAudioTimerId = 0xA11D;
-constexpr UINT kAudioTimerMs = 24;
+constexpr UINT kAudioTimerMs = 33;
 
 }  // namespace
 
