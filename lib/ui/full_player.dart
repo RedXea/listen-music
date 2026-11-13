@@ -12,6 +12,7 @@ import '../core/models.dart';
 import '../core/player_style.dart';
 import '../core/track_palette.dart';
 import 'artist_screen.dart';
+import 'discord_sheet.dart';
 import 'equalizer_sheet.dart';
 import 'lyrics_sheet.dart';
 import 'player_controller.dart';
@@ -722,6 +723,27 @@ class _FullPlayerState extends State<FullPlayer> {
                   onTap: () {
                     Navigator.of(sheetContext).pop();
                     showEqualizer(context, controller);
+                  },
+                ),
+              if (Platform.isWindows)
+                ListTile(
+                  leading: const Icon(
+                    Icons.forum_outlined,
+                    color: SpColor.textSecondary,
+                  ),
+                  title: const Text('Discord'),
+                  subtitle: Text(
+                    controller.discordEnabled
+                        ? 'Статус «слушает …» включён'
+                        : 'Показывать трек в статусе',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: SpColor.textMuted,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    showDiscordSheet(context, controller);
                   },
                 ),
               const SizedBox(height: 8),

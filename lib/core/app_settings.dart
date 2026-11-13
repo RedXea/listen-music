@@ -67,6 +67,14 @@ class AppSettings {
     return PlayerStyle.defaults;
   }
 
+  bool get discordEnabled => _data['discordEnabled'] == true;
+
+  String get discordAppId {
+    final raw = _data['discordAppId'];
+    if (raw is String) return raw.trim();
+    return '';
+  }
+
   void setVolume(double value) {
     _data['volume'] = value.clamp(0.0, 1.0);
     _scheduleSave();
@@ -79,6 +87,12 @@ class AppSettings {
 
   void setPlayerStyle(PlayerStyle style) {
     _data['playerStyle'] = style.toJson();
+    _scheduleSave();
+  }
+
+  void setDiscord({required bool enabled, required String appId}) {
+    _data['discordEnabled'] = enabled;
+    _data['discordAppId'] = appId.trim();
     _scheduleSave();
   }
 

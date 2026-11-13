@@ -93,6 +93,57 @@ bool FlutterWindow::OnCreate() {
             return nullptr;
           }));
 
+  // Discord Rich Presence. Клиент живёт в отдельном потоке, поэтому даже
+  // если Discord не запущен, вызовы из Dart не блокируют интерфейс.
+  discord_ = std::make_unique<DiscordPresence>();
+  discord_methods_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          messenger, "listen/discord",
+          &flutter::StandardMethodCodec::GetInstance());
+  discord_methods_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        const std::string& method = call.method_name();
+        std::string app_id;
+        std::string activity;
+        if (const auto* args =
+                std::get_if<flutter::EncodableMap>(call.arguments())) {
+          const auto get = [args](const char* key) -> std::string {
+            const auto it = args->find(flutter::EncodableValue(key));
+            if (it == args->end()) return std::string();
+            if (const auto* value = std::get_if<std::string>(&it->second)) {
+              return *value;
+            }
+            return std::string();
+          };
+          app_id = get("appId");
+          activity = get("activity");
+        }
+
+        if (method == "enable") {
+          discord_->Configure(true, app_id);
+          result->Success();
+          return;
+        }
+        if (method == "disable") {
+          discord_->Configure(false, std::string());
+          result->Success();
+          return;
+        }
+        if (method == "update") {
+          discord_->Update(activity);
+          result->Success();
+          return;
+        }
+        if (method == "clear") {
+          discord_->Clear();
+          result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -107,6 +158,8 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   ::KillTimer(GetHandle(), kAudioTimerId);
+  discord_methods_.reset();
+  discord_.reset();
   if (audio_ != nullptr) {
     audio_->Stop();
     audio_.reset();

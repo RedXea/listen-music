@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../core/app_settings.dart';
 import '../core/diag.dart';
+import '../core/discord_presence.dart';
 import '../core/listening_stats.dart';
 import '../core/models.dart';
 import '../core/player_style.dart';
@@ -136,6 +137,12 @@ class PlayerController extends ChangeNotifier {
   /// Оформление полноэкранного плеера: обложка, фон, акцент.
   PlayerStyle playerStyle = PlayerStyle.defaults;
 
+  /// Показывать трек в статусе Discord (только Windows).
+  bool discordEnabled = false;
+
+  /// Application ID из Discord Developer Portal.
+  String discordAppId = '';
+
   /// Растёт при смене фильтров — главная перезагружает превью потока.
   int waveFiltersRevision = 0;
 
@@ -261,6 +268,20 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Включает/выключает статус Discord и запоминает Application ID.
+  void setDiscordSettings({bool? enabled, String? appId}) {
+    final nextEnabled = enabled ?? discordEnabled;
+    final nextId = (appId ?? discordAppId).trim();
+    if (nextEnabled == discordEnabled && nextId == discordAppId) return;
+    discordEnabled = nextEnabled;
+    discordAppId = nextId;
+    _settings?.setDiscord(enabled: nextEnabled, appId: nextId);
+    unawaited(
+      DiscordPresence.instance.configure(enabled: nextEnabled, appId: nextId),
+    );
+    notifyListeners();
+  }
+
   void bumpLibrary() {
     libraryRevision++;
     notifyListeners();
@@ -272,6 +293,14 @@ class PlayerController extends ChangeNotifier {
     _settings = settings;
     waveFilters = settings.waveFilters;
     playerStyle = settings.playerStyle;
+    discordEnabled = settings.discordEnabled;
+    discordAppId = settings.discordAppId;
+    unawaited(
+      DiscordPresence.instance.configure(
+        enabled: discordEnabled,
+        appId: discordAppId,
+      ),
+    );
     final saved = settings.volume;
     volume = saved;
     _lastAudible = saved > 0.01 ? saved : 1.0;
@@ -761,6 +790,8 @@ class PlayerController extends ChangeNotifier {
   Future<void> seek(Duration d) async {
     await diagLog('SEEK ${d.inMilliseconds}ms duration=${_player.duration}');
     await _player.seek(d);
+    _lastPos = d;
+    _syncDiscord();
   }
 
   Future<void> setVolume(double v) async {
@@ -807,9 +838,32 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Любое изменение состояния плеера может означать новый трек, паузу или
+  /// перемотку — синхронизируем статус Discord. Сама отправка троттлится.
+  @override
+  void notifyListeners() {
+    super.notifyListeners();
+    _syncDiscord();
+  }
+
+  void _syncDiscord() {
+    if (_disposed || !discordEnabled || discordAppId.isEmpty) return;
+    final track = current;
+    if (track == null) return;
+    DiscordPresence.instance.sync(
+      title: track.title,
+      artists: track.artists,
+      coverUrl: track.coverUrl('400x400'),
+      position: _lastPos,
+      duration: _player.duration ?? track.duration,
+      playing: playing,
+    );
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    unawaited(DiscordPresence.instance.clear());
     _sleepTimer?.cancel();
     final pos = _player.position > _lastPos ? _player.position : _lastPos;
     _statsSession?.finish(seconds: pos.inSeconds);

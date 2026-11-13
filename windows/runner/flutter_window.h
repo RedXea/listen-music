@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "audio_capture.h"
+#include "discord_presence.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -40,6 +41,11 @@ class FlutterWindow : public Win32Window {
       audio_methods_;
   std::unique_ptr<flutter::EventChannel<flutter::EncodableValue>> audio_events_;
   std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> audio_sink_;
+
+  // Discord Rich Presence: статус «слушает …» в профиле Discord.
+  std::unique_ptr<DiscordPresence> discord_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      discord_methods_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

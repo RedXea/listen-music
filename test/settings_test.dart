@@ -83,6 +83,16 @@ void main() {
       expect(restored.playerStyle.coverSpin, isFalse);
       expect(restored.playerStyle.accent, 0xFF59C8FF);
     });
+
+    test('настройки Discord переживают перезагрузку', () async {
+      final settings = await AppSettings.load(file: file);
+      settings!.setDiscord(enabled: true, appId: ' 1234567890 ');
+      await settings.flush();
+
+      final restored = await AppSettings.load(file: file);
+      expect(restored!.discordEnabled, isTrue);
+      expect(restored.discordAppId, '1234567890');
+    });
   });
 
   group('WaveFilters', () {
