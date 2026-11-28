@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -36,12 +37,7 @@ class LightShow extends StatefulWidget {
   State<LightShow> createState() => _LightShowState();
 }
 
-class _LightShowState extends State<LightShow>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _spin = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 24),
-  );
+class _LightShowState extends State<LightShow> {
   bool _lowPower = false;
   int _slowFrames = 0;
 
@@ -51,39 +47,19 @@ class _LightShowState extends State<LightShow>
   void initState() {
     super.initState();
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
-    controller.addListener(_syncSpin);
-    _syncSpin();
-  }
-
-  @override
-  void didUpdateWidget(covariant LightShow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.track != widget.track) _syncSpin();
   }
 
   @override
   void dispose() {
     SchedulerBinding.instance.removeTimingsCallback(_onTimings);
-    controller.removeListener(_syncSpin);
-    _spin.dispose();
     super.dispose();
-  }
-
-  void _syncSpin() {
-    if (!mounted) return;
-    if (controller.playing) {
-      if (!_spin.isAnimating) _spin.repeat();
-    } else if (_spin.isAnimating) {
-      _spin.stop();
-    }
   }
 
   void _onTimings(List<FrameTiming> timings) {
     if (!mounted || _lowPower) return;
     var slow = 0;
     for (final t in timings) {
-      final ms =
-          t.buildDuration.inMilliseconds + t.rasterDuration.inMilliseconds;
+      final ms = t.buildDuration.inMilliseconds + t.rasterDuration.inMilliseconds;
       if (ms > 45) slow++;
     }
     // Раньше ждали 60 медленных кадров — на 4K это почти две секунды
@@ -204,11 +180,9 @@ class _LightShowState extends State<LightShow>
       child: Padding(
         padding: EdgeInsets.all(size * 0.035),
         child: ClipOval(
-          child: RepaintBoundary(
-            child: controller.playerStyle.coverSpin
-                ? RotationTransition(turns: _spin, child: art)
-                : art,
-          ),
+          // В полноэкранном режиме не крутим обложку отдельным ticker-ом:
+          // это заставляет Flutter перерисовывать крупный слой 60 раз в секунду.
+          child: RepaintBoundary(child: art),
         ),
       ),
     );
@@ -478,6 +452,26 @@ class _LightShowPainter extends CustomPainter {
     // самый дорогой кадр, а разница глазом почти не читается.
     canvas.drawRect(rect, Paint()..color = const Color(0xFF05060A));
 
+    // На Windows (и в «лёгком» режиме) рисуем только дешёвые примитивы.
+    // RadialGradient.createShader + BlendMode.plus на 4K заставляют Skia
+    // компилировать и перерисовывать тяжёлые шейдеры первые ~20 кадров,
+    // из-за чего светомузыка заметно подтормаживает именно на ПК.
+    if (Platform.isWindows || lowPower) {
+      _paintSimple(
+        canvas,
+        s,
+        center,
+        short,
+        bass,
+        mid,
+        high,
+        level,
+        beat,
+        prev,
+      );
+      return;
+    }
+
     // Два мягких пятна в цветах обложки — «дымка» за пластинкой. Два
     // градиента вместо прежних пяти полноэкранных — выглядит ярко, но
     // почти не грузит GPU.
@@ -601,6 +595,125 @@ class _LightShowPainter extends CustomPainter {
       }
     }
   }
+
+  /// Бюджетный вариант сцены: сплошные круги вместо градиентных шейдеров
+  /// и обычное смешивание вместо `plus`. На 4K это в разы дешевле, а после
+  /// небольшой потери «мягкости» картинка остаётся яркой и ритмичной.
+  void _paintSimple(
+    Canvas canvas,
+    RhythmState s,
+    Offset center,
+    double short,
+    double bass,
+    double mid,
+    double high,
+    double level,
+    double beat,
+    double prev,
+  ) {
+    final base = washColor(0);
+    final washRadius = short * (0.56 + 0.12 * bass + 0.14 * beat);
+    for (var i = 0; i < 7; i++) {
+      final t = 1 - i / 7;
+      canvas.drawCircle(
+        center,
+        washRadius * (0.34 + 0.66 * t),
+        Paint()
+          ..color = base.withValues(
+            alpha: (0.035 + 0.035 * level + 0.055 * beat) * t,
+          ),
+      );
+    }
+
+    final at = Offset(
+      center.dx - short * (0.18 + 0.04 * math.sin(s.phase * 0.5)),
+      center.dy + short * 0.12,
+    );
+    for (var i = 0; i < 5; i++) {
+      final t = 1 - i / 5;
+      canvas.drawCircle(
+        at,
+        short * (0.20 + 0.24 * t + 0.06 * mid),
+        Paint()
+          ..color = palette.accentAlt.withValues(
+            alpha: (0.05 + 0.06 * mid + 0.08 * beat) * t,
+          ),
+      );
+    }
+
+    final rays = 16;
+    final inner = short * 0.23;
+    final outerBase = short * (0.64 + 0.16 * bass + 0.12 * beat);
+    final rayPaint = Paint()..strokeCap = StrokeCap.round;
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(s.phase * 0.16);
+    for (var i = 0; i < rays; i++) {
+      final t = i / rays;
+      final angle = t * math.pi * 2;
+      var energy = 0.5 + 0.5 * math.sin(t * math.pi * 10 + s.phase * 1.1);
+      energy = energy * (0.45 + 0.55 * bass) +
+          (0.5 + 0.5 * math.sin(t * math.pi * 16 - s.phase * 1.7)) * high * 0.4;
+      final dx = math.cos(angle);
+      final dy = math.sin(angle);
+      final outer = outerBase * (0.85 + 0.15 * energy);
+      rayPaint
+        ..strokeWidth = short * (0.004 + 0.012 * energy)
+        ..color = washColor(energy).withValues(
+          alpha: (0.10 + 0.26 * energy + 0.18 * beat).clamp(0.0, 0.55),
+        );
+      canvas.drawLine(
+        Offset(dx * inner, dy * inner),
+        Offset(dx * outer, dy * outer),
+        rayPaint,
+      );
+    }
+    canvas.restore();
+
+    final bars = 32;
+    final ringRadius = short * 0.215;
+    final barPaint = Paint()
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = math.max(2.0, short * 0.0042);
+    for (var i = 0; i < bars; i++) {
+      final t = i / bars;
+      final angle = t * math.pi * 2 - math.pi / 2;
+      var v = 0.14 +
+          bass * 0.62 * (0.5 + 0.5 * math.sin(t * math.pi * 8 + s.phase)) +
+          mid * 0.38 * (0.5 + 0.5 * math.sin(t * math.pi * 14 - s.phase * 1.6)) +
+          high * 0.24 * (0.5 + 0.5 * math.sin(t * math.pi * 20 + s.phase * 2.1));
+      v = v.clamp(0.0, 1.0);
+      final len = short * (0.012 + 0.12 * v + 0.05 * beat);
+      final dx = math.cos(angle);
+      final dy = math.sin(angle);
+      barPaint.color = Color.lerp(palette.accent, palette.accentAlt, t)!
+          .withValues(alpha: (0.20 + 0.58 * v + 0.22 * beat).clamp(0.0, 0.9));
+      canvas.drawLine(
+        center + Offset(dx * ringRadius, dy * ringRadius),
+        center + Offset(dx * (ringRadius + len), dy * (ringRadius + len)),
+        barPaint,
+      );
+    }
+
+    final ringPaint = Paint()..style = PaintingStyle.stroke;
+    for (final pulse in [
+      (1 - beat, beat, palette.glow),
+      (1 - prev, prev, palette.accentAlt),
+    ]) {
+      final progress = pulse.$1;
+      final strength = pulse.$2;
+      if (strength <= 0.03 || progress <= 0 || progress >= 1) continue;
+      canvas.drawCircle(
+        center,
+        short * (0.23 + 0.62 * progress),
+        ringPaint
+          ..strokeWidth = 1.6 + 4.0 * strength
+          ..color = pulse.$3.withValues(alpha: 0.38 * strength),
+      );
+    }
+  }
+
+  Color washColor(double t) => Color.lerp(palette.accent, palette.glow, t)!;
 
   @override
   bool shouldRepaint(_LightShowPainter old) =>
