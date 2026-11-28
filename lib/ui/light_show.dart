@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../core/diag.dart';
 import '../core/models.dart';
 import '../core/rhythm_state.dart';
 import '../core/track_palette.dart';
@@ -77,15 +79,20 @@ class _LightShowState extends State<LightShow>
   }
 
   void _onTimings(List<FrameTiming> timings) {
-    if (!mounted) return;
+    if (!mounted || _lowPower) return;
     var slow = 0;
     for (final t in timings) {
-      final ms = t.buildDuration.inMilliseconds + t.rasterDuration.inMilliseconds;
-      if (ms > 30) slow++;
+      final ms =
+          t.buildDuration.inMilliseconds + t.rasterDuration.inMilliseconds;
+      if (ms > 45) slow++;
     }
-    _slowFrames = slow > 2 ? _slowFrames + 1 : 0;
-    final next = _slowFrames > 60;
-    if (next != _lowPower) setState(() => _lowPower = next);
+    // Раньше ждали 60 медленных кадров — на 4K это почти две секунды
+    // Slide-шоу. Теперь упрощаем сцену после дюжины тяжёлых кадров.
+    _slowFrames = slow > 0 ? _slowFrames + 1 : 0;
+    if (_slowFrames > 12) {
+      unawaited(diagLog('LIGHTSHOW_LOW_POWER slow=$_slowFrames'));
+      setState(() => _lowPower = true);
+    }
   }
 
   @override
@@ -95,6 +102,9 @@ class _LightShowState extends State<LightShow>
     final cover = (short * 0.30).clamp(120.0, 380.0);
     final track = widget.track;
     final url = track.coverUrl('700x700');
+    // Обложку строим один раз за сборку: AnimatedBuilder дёргается 30 раз
+    // в секунду, и пересоздавать Image.network на каждом кадре незачем.
+    final disc = _lightDisc(url, cover);
 
     return Stack(
       fit: StackFit.expand,
@@ -124,7 +134,7 @@ class _LightShowState extends State<LightShow>
                 child: child,
               );
             },
-            child: _lightDisc(url, cover),
+            child: disc,
           ),
         ),
         Positioned(
@@ -464,93 +474,86 @@ class _LightShowPainter extends CustomPainter {
     final prev = live ? (s.previousBeat * r).clamp(0.0, 1.0) : 0.0;
     final center = Offset(w * 0.5, h * 0.5);
 
-    canvas.drawRect(
-      rect,
+    // Одна сплошная заливка вместо полноэкранного градиента: на 4K это
+    // самый дорогой кадр, а разница глазом почти не читается.
+    canvas.drawRect(rect, Paint()..color = const Color(0xFF05060A));
+
+    // Два мягких пятна в цветах обложки — «дымка» за пластинкой. Два
+    // градиента вместо прежних пяти полноэкранных — выглядит ярко, но
+    // почти не грузит GPU.
+    final washRadius = short * (0.56 + 0.12 * bass + 0.14 * beat);
+    final washRect = Rect.fromCircle(center: center, radius: washRadius);
+    canvas.drawCircle(
+      center,
+      washRadius,
       Paint()
         ..shader = RadialGradient(
-          center: Alignment.center,
-          radius: 0.92,
           colors: [
-            Color.lerp(palette.deep, palette.accent, 0.10 + beat * 0.14)!,
-            const Color(0xFF05060A),
+            Color.lerp(palette.accent, palette.glow, 0.25 + beat * 0.40)!
+                .withValues(
+              alpha: (0.28 + 0.20 * level + 0.30 * beat).clamp(0.0, 0.72),
+            ),
+            Colors.transparent,
           ],
-        ).createShader(rect),
+        ).createShader(washRect),
     );
-
     if (!lowPower) {
-      for (var i = 0; i < 3; i++) {
-        final angle = s.phase * (0.28 + i * 0.09) + i * 2.1;
-        final radius = short * (0.52 + 0.12 * i);
-        final at = center +
-            Offset(
-              math.cos(angle) * short * 0.34,
-              math.sin(angle * 0.83) * h * 0.30,
-            );
-        final color = i == 1 ? palette.accentAlt : palette.accent;
-        canvas.drawCircle(
-          at,
-          radius,
-          Paint()
-            ..blendMode = BlendMode.plus
-            ..shader = RadialGradient(
-              colors: [
-                color.withValues(
-                  alpha: (0.06 + 0.16 * level + 0.30 * beat).clamp(0.0, 0.46),
-                ),
-                color.withValues(alpha: 0),
-              ],
-            ).createShader(Rect.fromCircle(center: at, radius: radius)),
-        );
-      }
+      final at = Offset(
+        w * (0.30 + 0.08 * math.sin(s.phase * 0.5)),
+        h * 0.62,
+      );
+      final secondRadius = short * (0.44 + 0.12 * mid);
+      canvas.drawCircle(
+        at,
+        secondRadius,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              palette.accentAlt.withValues(
+                alpha: (0.10 + 0.16 * mid + 0.18 * beat).clamp(0.0, 0.42),
+              ),
+              Colors.transparent,
+            ],
+          ).createShader(Rect.fromCircle(center: at, radius: secondRadius)),
+      );
     }
 
-    // Лучí из центра: вращаются медленно, длина и яркость идут от спектра.
-    final rays = lowPower ? 20 : 48;
+    // Лучи теперь просто линии с opaque-цветом: раньше для каждого луча
+    // создавался отдельный градиентный shader, и это душило GPU.
+    final rays = lowPower ? 12 : 28;
+    final inner = short * 0.23;
+    final outerBase = short * (0.64 + 0.16 * bass + 0.12 * beat);
+    final rayPaint = Paint()
+      ..strokeCap = StrokeCap.round
+      ..blendMode = BlendMode.plus;
     canvas.save();
     canvas.translate(center.dx, center.dy);
     canvas.rotate(s.phase * 0.16);
-    final inner = short * 0.21;
-    final outer = short * (0.70 + 0.20 * bass + 0.16 * beat);
-    final rayPaint = Paint()..blendMode = BlendMode.plus;
     for (var i = 0; i < rays; i++) {
       final t = i / rays;
       final angle = t * math.pi * 2;
-      var energy = 0.5 + 0.5 * math.sin(t * math.pi * 12 + s.phase * 1.1);
+      var energy = 0.5 + 0.5 * math.sin(t * math.pi * 10 + s.phase * 1.1);
       energy = energy * (0.45 + 0.55 * bass) +
-          (0.5 + 0.5 * math.sin(t * math.pi * 20 - s.phase * 1.7)) * high * 0.4;
-      final alpha = (0.010 + 0.11 * energy + 0.16 * beat).clamp(0.0, 0.30);
-      if (alpha < 0.006) continue;
-      final color = Color.lerp(palette.accent, palette.glow, energy)!;
-      final a = angle - 0.022;
-      final b = angle + 0.022;
-      final path = Path()
-        ..moveTo(math.cos(a) * inner, math.sin(a) * inner)
-        ..lineTo(math.cos(a) * outer * (0.7 + 0.3 * energy),
-            math.sin(a) * outer * (0.7 + 0.3 * energy))
-        ..lineTo(math.cos(b) * outer * (0.7 + 0.3 * energy),
-            math.sin(b) * outer * (0.7 + 0.3 * energy))
-        ..lineTo(math.cos(b) * inner, math.sin(b) * inner)
-        ..close();
-      canvas.drawPath(
-        path,
-        rayPaint
-          ..shader = LinearGradient(
-            begin: Alignment.center,
-            end: Alignment.bottomCenter,
-            colors: [
-              color.withValues(alpha: alpha),
-              color.withValues(alpha: alpha * 0.12),
-            ],
-          ).createShader(
-            Rect.fromLTWH(-outer, -outer, outer * 2, outer * 2),
-          ),
+          (0.5 + 0.5 * math.sin(t * math.pi * 16 - s.phase * 1.7)) * high * 0.4;
+      final dx = math.cos(angle);
+      final dy = math.sin(angle);
+      final outer = outerBase * (0.85 + 0.15 * energy);
+      rayPaint
+        ..strokeWidth = short * (0.005 + 0.014 * energy)
+        ..color =
+            Color.lerp(palette.accent, palette.glow, energy)!.withValues(
+          alpha: (0.08 + 0.28 * energy + 0.20 * beat).clamp(0.0, 0.62),
+        );
+      canvas.drawLine(
+        Offset(dx * inner, dy * inner),
+        Offset(dx * outer, dy * outer),
+        rayPaint,
       );
     }
     canvas.restore();
 
-    // Кольцо столбиков-спектра вокруг пластинки: читается как настоящий
-    // эквалайзер, но в форме круга и в цвете обложки.
-    final bars = lowPower ? 32 : 72;
+    // Кольцо столбиков-спектра вокруг пластинки.
+    final bars = lowPower ? 24 : 48;
     final ringRadius = short * 0.215;
     final barPaint = Paint()
       ..strokeCap = StrokeCap.round
@@ -560,11 +563,11 @@ class _LightShowPainter extends CustomPainter {
       final t = i / bars;
       final angle = t * math.pi * 2 - math.pi / 2;
       var v = 0.14 +
-          bass * 0.62 * (0.5 + 0.5 * math.sin(t * math.pi * 10 + s.phase)) +
-          mid * 0.38 * (0.5 + 0.5 * math.sin(t * math.pi * 16 - s.phase * 1.6)) +
-          high * 0.24 * (0.5 + 0.5 * math.sin(t * math.pi * 26 + s.phase * 2.1));
+          bass * 0.62 * (0.5 + 0.5 * math.sin(t * math.pi * 8 + s.phase)) +
+          mid * 0.38 * (0.5 + 0.5 * math.sin(t * math.pi * 14 - s.phase * 1.6)) +
+          high * 0.24 * (0.5 + 0.5 * math.sin(t * math.pi * 20 + s.phase * 2.1));
       v = v.clamp(0.0, 1.0);
-      final len = short * (0.012 + 0.13 * v + 0.06 * beat);
+      final len = short * (0.012 + 0.12 * v + 0.05 * beat);
       final dx = math.cos(angle);
       final dy = math.sin(angle);
       final color = Color.lerp(palette.accent, palette.accentAlt, t)!;
@@ -572,14 +575,14 @@ class _LightShowPainter extends CustomPainter {
         center + Offset(dx * ringRadius, dy * ringRadius),
         center + Offset(dx * (ringRadius + len), dy * (ringRadius + len)),
         barPaint
-          ..color = color.withValues(alpha: (0.18 + 0.62 * v + 0.3 * beat)
-              .clamp(0.0, 0.95)),
+          ..color = color.withValues(alpha: (0.18 + 0.60 * v + 0.24 * beat)
+              .clamp(0.0, 0.90)),
       );
     }
 
-    // Ударные волны: растут от центра и гаснут, поэтому ритм виден даже
-    // на выключенном луче.
+    // Ударные волны без дополнительного полноэкранного смешивания.
     if (live) {
+      final ringPaint = Paint()..style = PaintingStyle.stroke;
       for (final pulse in [
         (1 - beat, beat, palette.glow),
         (1 - prev, prev, palette.accentAlt),
@@ -591,34 +594,12 @@ class _LightShowPainter extends CustomPainter {
         canvas.drawCircle(
           center,
           short * (0.23 + 0.62 * progress),
-          Paint()
-            ..style = PaintingStyle.stroke
+          ringPaint
             ..strokeWidth = 1.6 + 4.0 * strength
-            ..blendMode = BlendMode.plus
             ..color = color.withValues(alpha: 0.38 * strength),
         );
       }
     }
-
-    if (beat > 0.04) {
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..blendMode = BlendMode.plus
-          ..color = palette.glow.withValues(alpha: (0.16 * beat).clamp(0.0, 0.2)),
-      );
-    }
-
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = RadialGradient(
-          center: Alignment.center,
-          radius: 1.02,
-          colors: [Colors.transparent, Colors.black.withValues(alpha: 0.46)],
-          stops: const [0.48, 1.0],
-        ).createShader(rect),
-    );
   }
 
   @override

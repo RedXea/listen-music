@@ -122,6 +122,11 @@ class _FullPlayerState extends State<FullPlayer> {
     super.initState();
     widget.controller.addListener(_syncPalette);
     _syncPalette();
+    // Клавиши F11/Esc должны работать сразу после открытия плеера, даже
+    // если фокус остался на кнопке главной страницы.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _keys.requestFocus();
+    });
   }
 
   @override
@@ -228,6 +233,7 @@ class _FullPlayerState extends State<FullPlayer> {
               glow: _glow,
               palette: palette,
               style: style,
+              visible: !_immersive,
             );
             // В светомузыке обычные панели спрятаны: остаётся только свет
             // и минимальное управление. Фон всё равно живёт — он и готовит
@@ -1346,6 +1352,7 @@ class _ReactiveBackdrop extends StatefulWidget {
     required this.glow,
     required this.palette,
     required this.style,
+    this.visible = true,
   });
 
   final PlayerController controller;
@@ -1353,6 +1360,10 @@ class _ReactiveBackdrop extends StatefulWidget {
   final ValueNotifier<RhythmState> glow;
   final TrackPalette palette;
   final PlayerStyle style;
+
+  /// В светомузыке фон спрятан за непрозрачным слоем, но тикер должен
+  /// продолжать готовить ритм. Поэтому отключаем только отрисовку.
+  final bool visible;
 
   @override
   State<_ReactiveBackdrop> createState() => _ReactiveBackdropState();
@@ -1752,6 +1763,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.visible) return const SizedBox.shrink();
     return RepaintBoundary(
       child: CustomPaint(
         painter: _BackdropPainter(
