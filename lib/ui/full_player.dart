@@ -5,15 +5,19 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
+import '../core/app_fullscreen.dart';
 import '../core/audio_visualizer.dart';
 import '../core/diag.dart';
 import '../core/models.dart';
 import '../core/player_style.dart';
+import '../core/rhythm_state.dart';
 import '../core/track_palette.dart';
 import 'artist_screen.dart';
 import 'discord_sheet.dart';
 import 'equalizer_sheet.dart';
+import 'light_show.dart';
 import 'lyrics_sheet.dart';
 import 'player_controller.dart';
 import 'player_style_sheet.dart';
@@ -93,8 +97,8 @@ class _FullPlayerState extends State<FullPlayer> {
   PlayerController get controller => widget.controller;
 
   /// Один источник «пульса» и для фона, и для обложки.
-  final ValueNotifier<_GlowState> _glow = ValueNotifier<_GlowState>(
-    const _GlowState(
+  final ValueNotifier<RhythmState> _glow = ValueNotifier<RhythmState>(
+    const RhythmState(
       bass: 0,
       mid: 0,
       high: 0,
@@ -109,6 +113,10 @@ class _FullPlayerState extends State<FullPlayer> {
   TrackPalette _palette = TrackPalette.fallback;
   String _paletteKey = '';
 
+  /// Полноэкранная светомузыка вместо обычного плеера.
+  bool _immersive = false;
+  final FocusNode _keys = FocusNode();
+
   @override
   void initState() {
     super.initState();
@@ -118,9 +126,34 @@ class _FullPlayerState extends State<FullPlayer> {
 
   @override
   void dispose() {
+    if (AppFullscreen.isHeld) unawaited(AppFullscreen.exit());
     widget.controller.removeListener(_syncPalette);
+    _keys.dispose();
     _glow.dispose();
     super.dispose();
+  }
+
+  Future<void> _setImmersive(bool value) async {
+    if (_immersive == value) return;
+    setState(() => _immersive = value);
+    if (value) {
+      await AppFullscreen.enter();
+      if (mounted) _keys.requestFocus();
+    } else {
+      await AppFullscreen.exit();
+      if (mounted) _keys.requestFocus();
+    }
+    await diagLog('FULLSCREEN ${value ? 'enter' : 'exit'}');
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.escape ||
+        event.logicalKey == LogicalKeyboardKey.f11) {
+      unawaited(_setImmersive(!_immersive));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   /// Подбирает цвета фона под обложку текущего трека.
@@ -166,7 +199,11 @@ class _FullPlayerState extends State<FullPlayer> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
+    return Focus(
+      focusNode: _keys,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
         final track = controller.current;
@@ -185,18 +222,40 @@ class _FullPlayerState extends State<FullPlayer> {
             // Акцент пользователя накладывается поверх палитры обложки:
             // фон, свечения и кнопки остаются «своими», но в выбранном цвете.
             final palette = style.tint(raw);
+            final backdrop = _ReactiveBackdrop(
+              controller: controller,
+              track: track,
+              glow: _glow,
+              palette: palette,
+              style: style,
+            );
+            // В светомузыке обычные панели спрятаны: остаётся только свет
+            // и минимальное управление. Фон всё равно живёт — он и готовит
+            // общий для обеих сцен поток ритма.
+            if (_immersive) {
+              return Scaffold(
+                backgroundColor: Colors.black,
+                body: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    backdrop,
+                    LightShow(
+                      controller: controller,
+                      track: track,
+                      glow: _glow,
+                      palette: palette,
+                      onExit: () => unawaited(_setImmersive(false)),
+                    ),
+                  ],
+                ),
+              );
+            }
             return Scaffold(
               backgroundColor: _panelColor,
               body: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _ReactiveBackdrop(
-                    controller: controller,
-                    track: track,
-                    glow: _glow,
-                    palette: palette,
-                    style: style,
-                  ),
+                  backdrop,
                   SafeArea(
                     bottom: false,
                     child: LayoutBuilder(
@@ -211,12 +270,25 @@ class _FullPlayerState extends State<FullPlayer> {
                   Positioned(
                     top: MediaQuery.paddingOf(context).top + 4,
                     right: 8,
-                    child: SpIconButton(
-                      icon: Icons.more_horiz,
-                      tooltip: 'Ещё',
-                      iconSize: 24,
-                      color: Colors.white.withValues(alpha: 0.62),
-                      onPressed: () => _showMenu(context, track),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (AppFullscreen.desktop)
+                          SpIconButton(
+                            icon: Icons.fullscreen_rounded,
+                            tooltip: 'Светомузыка на весь экран (F11)',
+                            iconSize: 24,
+                            color: Colors.white.withValues(alpha: 0.62),
+                            onPressed: () => unawaited(_setImmersive(true)),
+                          ),
+                        SpIconButton(
+                          icon: Icons.more_horiz,
+                          tooltip: 'Ещё',
+                          iconSize: 24,
+                          color: Colors.white.withValues(alpha: 0.62),
+                          onPressed: () => _showMenu(context, track),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -225,6 +297,7 @@ class _FullPlayerState extends State<FullPlayer> {
           },
         );
       },
+      ),
     );
   }
 
@@ -989,7 +1062,7 @@ class _BigCover extends StatefulWidget {
   final PlayerController controller;
   final YmTrack track;
   final double size;
-  final ValueListenable<_GlowState> glow;
+  final ValueListenable<RhythmState> glow;
   final TrackPalette palette;
   final PlayerStyle style;
 
@@ -1242,29 +1315,6 @@ class _BandEnvelope {
   }
 }
 
-/// Состояние фона, посчитанное из реального спектра трека.
-class _GlowState {
-  const _GlowState({
-    required this.bass,
-    required this.mid,
-    required this.high,
-    required this.level,
-    required this.beat,
-    required this.previousBeat,
-    required this.phase,
-    required this.live,
-  });
-
-  final double bass;
-  final double mid;
-  final double high;
-  final double level;
-  final double beat;
-  final double previousBeat;
-  final double phase;
-  final bool live;
-}
-
 /// Плавный переход между палитрами двух обложек.
 class _PaletteTween extends Tween<TrackPalette> {
   _PaletteTween({super.begin, super.end});
@@ -1300,7 +1350,7 @@ class _ReactiveBackdrop extends StatefulWidget {
 
   final PlayerController controller;
   final YmTrack track;
-  final ValueNotifier<_GlowState> glow;
+  final ValueNotifier<RhythmState> glow;
   final TrackPalette palette;
   final PlayerStyle style;
 
@@ -1312,7 +1362,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
     with SingleTickerProviderStateMixin {
   final AudioVisualizer _visualizer = AudioVisualizer.instance;
 
-  ValueNotifier<_GlowState> get _glow => widget.glow;
+  ValueNotifier<RhythmState> get _glow => widget.glow;
 
   late final Ticker _ticker;
   StreamSubscription<AudioLevels>? _levels;
@@ -1349,7 +1399,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
   double _sinceAttach = 0;
   double _stalledFor = 0;
   int _frames = 0;
-  _GlowState? _surface;
+  RhythmState? _surface;
   DateTime _lastFrame = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastLiveLog = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _lastLevelAt;
@@ -1610,7 +1660,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
     if (_phase > 100) _phase -= 100;
 
     final surface = _live
-        ? _GlowState(
+        ? RhythmState(
             bass: _bass,
             mid: _mid,
             high: _high,
@@ -1620,7 +1670,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
             phase: _phase,
             live: true,
           )
-        : _GlowState(
+        : RhythmState(
             bass: 0.06 + 0.03 * math.sin(_idle),
             mid: 0.05,
             high: 0.04,
@@ -1678,7 +1728,7 @@ class _ReactiveBackdropState extends State<_ReactiveBackdrop>
     }
   }
 
-  bool _changed(_GlowState a, _GlowState b) {
+  bool _changed(RhythmState a, RhythmState b) {
     const eps = 0.006;
     return a.live != b.live ||
         (a.bass - b.bass).abs() > eps ||
@@ -1720,7 +1770,7 @@ class _BackdropPainter extends CustomPainter {
   _BackdropPainter(this.glow, this.palette, this.lowPower, this.style)
     : super(repaint: glow);
 
-  final ValueListenable<_GlowState> glow;
+  final ValueListenable<RhythmState> glow;
   final TrackPalette palette;
   final bool lowPower;
   final PlayerStyle style;
@@ -1904,7 +1954,7 @@ class _BackdropPainter extends CustomPainter {
   void _paintCustomBackground(
     Canvas canvas,
     Size size,
-    _GlowState s,
+    RhythmState s,
     double bass,
     double mid,
     double level,

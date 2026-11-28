@@ -5,6 +5,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'core/app_fullscreen.dart';
 import 'core/diag.dart';
 import 'core/models.dart';
 import 'core/session.dart';
@@ -65,6 +66,7 @@ Future<void> main() async {
       ),
     );
   };
+  await AppFullscreen.initialize();
   runApp(YmApp(audioHandler: audioHandler));
 }
 

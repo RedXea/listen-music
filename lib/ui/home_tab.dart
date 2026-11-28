@@ -273,6 +273,7 @@ class _HomeTabState extends State<HomeTab> {
     final feed = WaveFeed(
       api: widget.api,
       history: widget.player.history,
+      mixer: widget.player.waveMixer,
       filters: () => widget.player.waveFilters,
       seed: initial ?? const <YmTrack>[],
     );

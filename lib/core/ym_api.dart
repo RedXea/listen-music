@@ -233,6 +233,56 @@ class YmApi {
     );
   }
 
+  /// Id альбомов из блока «Все новинки» лендинга.
+  ///
+  /// `/landing3/new-releases` отдаёт до 100 свежих альбомов и синглов —
+  /// гораздо больше, чем компактная полка главной. Id идут от новых к
+  /// старым, поэтому из них удобно собирать ротацию рекомендаций.
+  Future<List<int>> newReleaseAlbumIds({int limit = 100}) async {
+    final j = await _get('/landing3/new-releases');
+    final result = (j['result'] ?? const {}) as Map;
+    final list = (result['newReleases'] ?? const []) as List;
+    final out = <int>[];
+    for (final item in list) {
+      if (item is int) {
+        out.add(item);
+      } else if (item is Map) {
+        final data = item['data'];
+        final id = data is Map ? data['id'] : item['id'];
+        final parsed = int.tryParse('$id');
+        if (parsed != null) out.add(parsed);
+      }
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  /// Свежие альбомы и синглы из блока «Новинки» лендинга.
+  ///
+  /// Используется не только полкой на главной, но и подмешиванием в «Мой
+  /// поток»: Rotor почти не предлагает релизы сам, поэтому новинки берём
+  /// из лендинга напрямую.
+  Future<List<YmAlbum>> newReleaseAlbums({int limit = 14}) async {
+    final j = await _get('/landing3', {'blocks': 'new-releases'});
+    final result = (j['result'] ?? const {}) as Map;
+    final blocks = (result['blocks'] ?? const []) as List;
+    final out = <YmAlbum>[];
+    for (final block in blocks) {
+      if (block is! Map || block['type'] != 'new-releases') continue;
+      final entities = block['entities'];
+      if (entities is! List) continue;
+      for (final entity in entities) {
+        if (entity is! Map) continue;
+        final data = entity['data'];
+        if (data is! Map) continue;
+        final album = albumFromJson(data.cast<String, dynamic>());
+        if (album != null) out.add(album);
+        if (out.length >= limit) return out;
+      }
+    }
+    return out;
+  }
+
   /// Все треки альбома по порядку.
   Future<List<YmTrack>> albumTracks(int albumId) async {
     final j = await _get('/albums/$albumId/with-tracks');

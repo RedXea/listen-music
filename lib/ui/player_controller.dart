@@ -10,8 +10,10 @@ import '../core/listening_stats.dart';
 import '../core/models.dart';
 import '../core/player_style.dart';
 import '../core/system_volume.dart';
+import '../core/wave_feedback.dart';
 import '../core/wave_filters.dart';
 import '../core/wave_history.dart';
+import '../core/wave_mixer.dart';
 import '../core/ym_api.dart';
 
 enum PlayerRepeatMode { off, all, one }
@@ -108,6 +110,9 @@ class PlayerController extends ChangeNotifier {
   /// История прослушанного: новые сессии потока исключают эти треки.
   final WaveHistory history;
 
+  /// Сборщик «Моего потока»: Rotor + похожие треки + новинки.
+  late final WaveMixer waveMixer = WaveMixer(api: api, history: history);
+
   /// Статистика прослушиваний для личного кабинета.
   final ListeningStats stats;
 
@@ -160,10 +165,24 @@ class PlayerController extends ChangeNotifier {
   int _loadToken = 0;
   bool _switching = false;
   bool _autoAdvancing = false;
+
+  /// Сколько треков подряд не удалось запустить: защита от бесконечного
+  /// перескакивания, если, например, пропал интернет.
+  int _loadErrorStreak = 0;
   bool _waveFetching = false;
   DateTime _startedAt = DateTime.fromMillisecondsSinceEpoch(0);
   Duration _lastPos = Duration.zero;
   PlaySession? _statsSession;
+
+  /// Трек, для которого уже отправлен `trackStarted`. По нему же уходит
+  /// `skip`/`trackFinished`, когда пользователь уходит с трека.
+  String? _feedbackTrackId;
+  bool _feedbackDone = false;
+
+  /// Сессия последнего превью потока с главной: если пользователь запускает
+  /// поток из превью, продолжаем именно её, чтобы работала обратная связь.
+  String? _previewSessionId;
+  String? _previewBatchId;
 
   /// Готовые ссылки на поток: download-info + XML стоят двух запросов,
   /// поэтому соседние треки подогреваются заранее.
@@ -362,6 +381,8 @@ class PlayerController extends ChangeNotifier {
   }) async {
     if (tracks.isEmpty) return;
     await diagLog('QUEUE_PLAY tracks=${tracks.length} start=$start wave=$wave');
+    // Уходим с текущего трека потока — сообщаем об этом до замены очереди.
+    unawaited(_reportLeave(finished: false));
     // Историю догружаем в фоне: ожидание файла задерживало первый звук.
     if (wave) unawaited(history.ensureLoaded());
     waveMode = wave;
@@ -369,8 +390,13 @@ class PlayerController extends ChangeNotifier {
     _preShuffle = null;
     queue = List.of(tracks);
     index = start.clamp(0, queue.length - 1);
-    _waveSessionId = null;
-    _waveBatchId = null;
+    if (wave) {
+      _waveSessionId = _previewSessionId;
+      _waveBatchId = _previewBatchId;
+    } else {
+      _waveSessionId = null;
+      _waveBatchId = null;
+    }
     _waveSeen
       ..clear()
       ..addAll(history.exclude())
@@ -380,6 +406,7 @@ class PlayerController extends ChangeNotifier {
 
   void playAt(int i) {
     if (i < 0 || i >= queue.length) return;
+    if (i != index) unawaited(_reportLeave(finished: false));
     index = i;
     _load();
   }
@@ -456,6 +483,8 @@ class PlayerController extends ChangeNotifier {
         error = 'Поток пуст';
         return;
       }
+      // Старый поток закончился — фиксируем уход с текущего трека.
+      unawaited(_reportLeave(finished: false));
       waveMode = true;
       shuffle = false;
       _preShuffle = null;
@@ -479,45 +508,29 @@ class PlayerController extends ChangeNotifier {
 
   /// Новая сессия потока без треков, которые уже звучали.
   ///
-  /// Если исключений накопилось слишком много и сервер почти не даёт
-  /// новинок, пробуем более узкую выборку — так поток не заканчивается.
+  /// Собирается миксером: Rotor-сессия плюс похожие треки и новинки.
+  /// Повторы не допускаются ни на одном шаге — если свежих треков нет,
+  /// лучше показать ошибку, чем снова включить вчерашний список.
   Future<YmWaveBatch> _waveStartFiltered(
     int target,
     List<String> exclude,
   ) async {
     await _settingsReady;
-    final keep = waveFilters.accepts;
-    final seeds = waveFilters.rotorSeeds;
-    var batch = await api.waveStart(
-      target: target,
+    final batch = await waveMixer.next(
+      sessionId: null,
       exclude: exclude,
-      keep: keep,
-      seeds: seeds,
+      keep: waveFilters.accepts,
+      seeds: waveFilters.rotorSeeds,
+      target: target,
+      anchors: _waveAnchors(),
     );
-    var fresh = batch.tracks
+    final fresh = batch.tracks
         .where((t) => !history.contains(t.trackId))
         .toList();
-    if (fresh.length < 4 && exclude.length > 80) {
-      try {
-        final retry = await api.waveStart(
-          target: target,
-          exclude: exclude.sublist(exclude.length - 80),
-          keep: keep,
-          seeds: seeds,
-        );
-        final more = retry.tracks
-            .where((t) => !history.contains(t.trackId))
-            .toList();
-        if (more.length > fresh.length) {
-          batch = retry;
-          fresh = more;
-        }
-      } catch (e) {
-        await diagLog('WAVE_RETRY_ERROR $e');
-      }
-    }
-    // Совсем без новинок не оставляем пользователя с пустым экраном.
-    if (fresh.isEmpty) fresh = batch.tracks;
+    await diagLog(
+      'WAVE_PICK start n=${fresh.length} '
+      'ids=${fresh.map((t) => t.trackId).join(',')}',
+    );
     return YmWaveBatch(
       sessionId: batch.sessionId,
       batchId: batch.batchId,
@@ -526,10 +539,24 @@ class PlayerController extends ChangeNotifier {
     );
   }
 
+  /// Треки-ориентиры для поиска похожих: текущий и предыдущий.
+  List<YmTrack> _waveAnchors() {
+    final out = <YmTrack>[];
+    final cur = current;
+    if (cur != null) out.add(cur);
+    for (var i = queue.length - 1; i >= 0 && out.length < 2; i--) {
+      final t = queue[i];
+      if (out.every((x) => x.trackId != t.trackId)) out.add(t);
+    }
+    return out;
+  }
+
   /// Свежее превью «Моего потока» для главной и экрана «Все».
   Future<List<YmTrack>> wavePreview({int target = 12}) async {
     await history.ensureLoaded();
     final batch = await _waveStartFiltered(target, history.exclude());
+    _previewSessionId = batch.sessionId;
+    _previewBatchId = batch.batchId;
     return batch.tracks;
   }
 
@@ -576,15 +603,29 @@ class PlayerController extends ChangeNotifier {
       if (waveMode) {
         _waveSeen.add(t.trackId);
         unawaited(history.remember([t.trackId]));
+        _feedbackTrackId = t.trackId;
+        _feedbackDone = false;
         unawaited(_feedback('trackStarted'));
       }
       unawaited(diagLog('PLAY ${t.title} — ${t.artists}'));
+      _loadErrorStreak = 0;
       _prefetchNext();
     } catch (e) {
-      if (token == _loadToken) {
-        error = 'Не удалось воспроизвести: $e';
-      }
       unawaited(diagLog('PLAY_ERROR $e'));
+      if (token == _loadToken) {
+        final skip =
+            waveMode && _loadErrorStreak < 3 && !_disposed;
+        if (skip) {
+          _loadErrorStreak++;
+          _waveSeen.add(t.trackId);
+          unawaited(diagLog('PLAY_SKIP streak=$_loadErrorStreak'));
+          Future<void>.microtask(() async {
+            if (!_disposed) await next(auto: true);
+          });
+        } else {
+          error = 'Не удалось воспроизвести: $e';
+        }
+      }
     } finally {
       if (token == _loadToken) {
         loading = false;
@@ -660,6 +701,36 @@ class PlayerController extends ChangeNotifier {
     );
   }
 
+  /// Сообщает Rotor-сессии, что трек покинут.
+  ///
+  /// Ранний уход (пользователь переключил или выбрал другой трек) — это
+  /// `skip` с фактически прослушанным временем; дослушанный почти до конца
+  /// трек — `trackFinished`. Такая разница помогает «Моей волне» точнее
+  /// понимать вкус, а не считать любой переход негативом.
+  Future<void> _reportLeave({required bool finished}) async {
+    if (!waveMode || _waveSessionId == null || _feedbackDone) return;
+    final t = current;
+    if (t == null || _feedbackTrackId != t.trackId) return;
+    _feedbackDone = true;
+    final played = _player.position > _lastPos ? _player.position : _lastPos;
+    final duration = _player.duration ?? t.duration;
+    final type = waveLeaveType(
+      played: played,
+      duration: duration,
+      finished: finished,
+    );
+    await api.waveFeedback(
+      _waveSessionId!,
+      batchId: _waveBatchId,
+      type: type,
+      track: t,
+      seconds: played.inSeconds,
+    );
+    await diagLog(
+      'FEEDBACK $type track=${t.trackId} played=${played.inSeconds}s',
+    );
+  }
+
   Future<void> _moreWave() async {
     if (_waveFetching) return;
     _waveFetching = true;
@@ -667,55 +738,33 @@ class PlayerController extends ChangeNotifier {
     await history.ensureLoaded();
     final excluded = <String>{..._waveSeen, ...queue.map((t) => t.trackId)};
     try {
-      if (_waveSessionId != null) {
-        final batch = await api.waveContinue(
-          _waveSessionId!,
-          queue: [...excluded],
-          target: 8,
-          maxRounds: 1,
-          keep: waveFilters.accepts,
-        );
-        _waveBatchId = batch.batchId ?? _waveBatchId;
-        final fresh = batch.tracks
-            .where(
-              (t) =>
-                  !_waveSeen.contains(t.trackId) &&
-                  !history.contains(t.trackId),
-            )
-            .toList();
-        if (fresh.isNotEmpty) {
-          _waveSeen.addAll(fresh.map((t) => t.trackId));
-          queue = [...queue, ...fresh];
-          await diagLog(
-            'WAVE_MORE added=${fresh.length} queue=${queue.length}',
-          );
-          notifyListeners();
-          return;
-        }
-      }
-      // Сессия закончилась или не выдала новых треков — начинаем новую,
-      // передавая всё, что уже звучало, чтобы не повторяться.
-      final batch = await _waveStartFiltered(12, excluded.toList());
+      final batch = await waveMixer.next(
+        sessionId: _waveSessionId,
+        exclude: excluded,
+        keep: waveFilters.accepts,
+        seeds: waveFilters.rotorSeeds,
+        target: 10,
+        anchors: _waveAnchors(),
+      );
       _waveSessionId = batch.sessionId;
-      _waveBatchId = batch.batchId;
-      var fresh = batch.tracks
+      _waveBatchId = batch.batchId ?? _waveBatchId;
+      final fresh = batch.tracks
           .where(
             (t) =>
-                !_waveSeen.contains(t.trackId) && !history.contains(t.trackId),
+                !_waveSeen.contains(t.trackId) &&
+                !queue.any((q) => q.trackId == t.trackId),
           )
           .toList();
-      // Rotor иногда предлагает только уже знакомые треки. Лучше повторить
-      // их, чем оставить очередь без продолжения — но не дублируем то,
-      // что прямо сейчас играет в очереди.
       if (fresh.isEmpty) {
-        fresh = batch.tracks
-            .where((t) => !queue.any((q) => q.trackId == t.trackId))
-            .toList();
+        await diagLog('WAVE_MORE_EMPTY queue=${queue.length}');
+        return;
       }
-      if (fresh.isEmpty) return;
       _waveSeen.addAll(fresh.map((t) => t.trackId));
       queue = [...queue, ...fresh];
-      await diagLog('WAVE_RESET added=${fresh.length} queue=${queue.length}');
+      await diagLog(
+        'WAVE_MORE added=${fresh.length} queue=${queue.length} '
+        'ids=${fresh.map((t) => t.trackId).join(',')}',
+      );
       notifyListeners();
     } catch (e) {
       await diagLog('WAVE_MORE_ERROR $e');
@@ -766,7 +815,7 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     if (waveMode) {
-      unawaited(_feedback(auto ? 'trackFinished' : 'skip'));
+      unawaited(_reportLeave(finished: auto));
     }
     if (waveMode && index >= queue.length - 4) {
       // Догружаем следующую партию в фоне, не задерживая переключение.
@@ -783,6 +832,7 @@ class PlayerController extends ChangeNotifier {
       await _player.seek(Duration.zero);
       return;
     }
+    unawaited(_reportLeave(finished: false));
     index = (index - 1 + queue.length) % queue.length;
     await _load();
   }

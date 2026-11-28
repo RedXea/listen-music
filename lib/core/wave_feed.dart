@@ -4,6 +4,7 @@ import 'diag.dart';
 import 'models.dart';
 import 'wave_filters.dart';
 import 'wave_history.dart';
+import 'wave_mixer.dart';
 import 'ym_api.dart';
 
 /// Бесконечная лента «Моего потока» для списков.
@@ -16,9 +17,11 @@ class WaveFeed {
   WaveFeed({
     required this.api,
     required this.history,
+    WaveMixer? mixer,
     WaveFilters Function()? filters,
     Iterable<YmTrack> seed = const [],
   }) : filters = filters ?? _defaultFilters {
+    _mixer = mixer;
     for (final t in seed) {
       if (_seen.add(t.trackId)) tracks.add(t);
     }
@@ -29,6 +32,11 @@ class WaveFeed {
   final YmApi api;
   final WaveHistory history;
   final WaveFilters Function() filters;
+  WaveMixer? _mixer;
+
+  /// Общий миксер с плеером, чтобы кэш новинок не дублировался.
+  WaveMixer get mixer =>
+      _mixer ??= WaveMixer(api: api, history: history);
 
   final Set<String> _seen = <String>{};
   final List<YmTrack> tracks = <YmTrack>[];
@@ -106,24 +114,15 @@ class WaveFeed {
     // партия уже греется в prefetch.
     YmWaveBatch batch;
     try {
-      if (_sessionId == null) {
-        batch = await api.waveStart(
-          target: target,
-          maxRounds: 1,
-          exclude: _seen.toList(),
-          keep: active.accepts,
-          seeds: active.rotorSeeds,
-        );
-        _sessionId = batch.sessionId;
-      } else {
-        batch = await api.waveContinue(
-          _sessionId!,
-          queue: _seen.toList(),
-          target: target,
-          maxRounds: 1,
-          keep: active.accepts,
-        );
-      }
+      batch = await mixer.next(
+        sessionId: _sessionId,
+        exclude: _seen,
+        keep: active.accepts,
+        seeds: active.rotorSeeds,
+        target: target,
+        anchors: tracks.isEmpty ? const <YmTrack>[] : <YmTrack>[tracks.last],
+      );
+      _sessionId = batch.sessionId ?? _sessionId;
     } catch (e) {
       await diagLog('WAVE_FEED_ERROR $e');
       return const <YmTrack>[];
