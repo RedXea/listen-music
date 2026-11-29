@@ -668,22 +668,57 @@ class YmApi {
     return _tracksByIds(ids);
   }
 
-  Future<List<YmTrack>> searchTracks(String text) async {
+  /// Полный поиск: исполнители, альбомы и треки одним запросом к `/search`.
+  ///
+  /// `type=all` — штатный режим Яндекса: в ответе сразу три группы с
+  /// собственными `total`, поэтому можно показывать счётчики и грузить
+  /// следующие страницы.
+  Future<YmSearchResults> searchAll(String text, {int page = 0}) async {
     final j = await _get('/search', {
       'text': text,
-      'type': 'track',
-      'page': '0',
+      'type': 'all',
+      'page': '$page',
     });
-    final tracks = j['result']?['tracks'];
-    final results =
-        (tracks is Map ? (tracks['results'] ?? const []) : const []) as List;
-    final out = <YmTrack>[];
-    for (final t in results) {
-      if (t is Map) {
-        final tr = trackFromJson(t.cast<String, dynamic>());
-        if (tr != null) out.add(tr);
+    final results = searchResultsFromJson((j as Map).cast<String, dynamic>());
+    await diagLog(
+      'SEARCH_API "$text" page=$page '
+      'tracks=${results.tracks.length} artists=${results.artists.length} '
+      'albums=${results.albums.length}',
+    );
+    return results;
+  }
+
+  /// Обратная совместимость: поиск только треков (плейлисты, похожие).
+  Future<List<YmTrack>> searchTracks(String text) async {
+    return (await searchAll(text)).tracks;
+  }
+
+  /// Все альбомы исполнителя; полный треклист каждого даёт albumTracks().
+  Future<List<YmAlbum>> artistAlbums(int artistId, {int maxPages = 5}) async {
+    final out = <YmAlbum>[];
+    final seen = <int>{};
+    const pageSize = 100;
+    for (var page = 0; page < maxPages; page++) {
+      final j = await _get('/artists/$artistId/direct-albums', {
+        'page': '$page',
+        'page-size': '$pageSize',
+        'sort-by': 'year',
+      });
+      final res = _resultMap(j);
+      final list = res['albums'] ?? res['results'];
+      if (list is! List || list.isEmpty) break;
+      for (final item in list) {
+        if (item is! Map) continue;
+        final album = albumFromJson(item.cast<String, dynamic>());
+        if (album != null && seen.add(album.id)) out.add(album);
       }
+      final pager = res['pager'];
+      final total =
+          pager is Map ? int.tryParse('${pager['total'] ?? 0}') ?? 0 : 0;
+      if (total > 0 && out.length >= total) break;
+      if (list.length < pageSize) break;
     }
+    await diagLog('ARTIST_ALBUMS artist=$artistId count=${out.length}');
     return out;
   }
 

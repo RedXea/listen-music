@@ -7,6 +7,7 @@ import '../core/models.dart';
 import '../core/wave_feed.dart';
 import '../core/wave_filters.dart';
 import '../core/ym_api.dart';
+import 'album_screen.dart';
 import 'artist_screen.dart';
 import 'player_controller.dart';
 import 'playlist_screen.dart';
@@ -296,20 +297,11 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   Future<void> _openAlbum(YmAlbum album) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => TrackListScreen(
-          title: album.title,
-          subtitle: [
-            album.artists,
-            if (album.year > 0) '${album.year}',
-          ].join(' · '),
-          label: 'АЛЬБОМ',
-          coverUri: album.coverUri,
-          load: () => widget.api.albumTracks(album.id),
-          player: widget.player,
-        ),
-      ),
+    await openAlbum(
+      context,
+      api: widget.api,
+      player: widget.player,
+      album: album,
     );
   }
 

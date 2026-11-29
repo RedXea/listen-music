@@ -37,7 +37,27 @@ class YmArtist {
   final int id;
   final String name;
 
-  const YmArtist({required this.id, required this.name});
+  /// Аватар из поиска/подборок (`cover.uri` с `%%` под размер).
+  final String? coverUri;
+
+  /// Количество альбомов и треков, которое прислал Яндекс в `counts`.
+  final int albumCount;
+  final int trackCount;
+
+  const YmArtist({
+    required this.id,
+    required this.name,
+    this.coverUri,
+    this.albumCount = 0,
+    this.trackCount = 0,
+  });
+
+  String coverUrl([String size = '400x400']) {
+    final c = coverUri;
+    if (c == null || c.isEmpty) return '';
+    final host = c.startsWith('http') ? '' : 'https://';
+    return '$host${c.replaceAll('%%', size)}';
+  }
 }
 
 /// Альбом или сингл из лендинга Яндекс Музыки.
@@ -82,6 +102,59 @@ class YmHomeShelves {
 
   bool get isEmpty =>
       newReleases.isEmpty && chart.isEmpty && popularPlaylists.isEmpty;
+}
+
+/// Полный набор результатов поиска: исполнители, альбомы и треки сразу.
+class YmSearchResults {
+  const YmSearchResults({
+    this.tracks = const [],
+    this.artists = const [],
+    this.albums = const [],
+    this.tracksTotal = 0,
+    this.artistsTotal = 0,
+    this.albumsTotal = 0,
+  });
+
+  final List<YmTrack> tracks;
+  final List<YmArtist> artists;
+  final List<YmAlbum> albums;
+
+  /// `total` от Яндекса — нужен, чтобы показать «Показать ещё».
+  final int tracksTotal;
+  final int artistsTotal;
+  final int albumsTotal;
+
+  bool get isEmpty => tracks.isEmpty && artists.isEmpty && albums.isEmpty;
+
+  /// Добавляет следующую страницу без повторов (поиск часто возвращает
+  /// одни и те же треки в разных разделах).
+  YmSearchResults merge(YmSearchResults other) {
+    final trackIds = tracks.map((t) => t.trackId).toSet();
+    final artistIds = artists.map((a) => a.id).toSet();
+    final albumIds = albums.map((a) => a.id).toSet();
+
+    final moreTracks = <YmTrack>[];
+    for (final t in other.tracks) {
+      if (trackIds.add(t.trackId)) moreTracks.add(t);
+    }
+    final moreArtists = <YmArtist>[];
+    for (final a in other.artists) {
+      if (artistIds.add(a.id)) moreArtists.add(a);
+    }
+    final moreAlbums = <YmAlbum>[];
+    for (final a in other.albums) {
+      if (albumIds.add(a.id)) moreAlbums.add(a);
+    }
+
+    return YmSearchResults(
+      tracks: <YmTrack>[...tracks, ...moreTracks],
+      artists: <YmArtist>[...artists, ...moreArtists],
+      albums: <YmAlbum>[...albums, ...moreAlbums],
+      tracksTotal: other.tracksTotal > 0 ? other.tracksTotal : tracksTotal,
+      artistsTotal: other.artistsTotal > 0 ? other.artistsTotal : artistsTotal,
+      albumsTotal: other.albumsTotal > 0 ? other.albumsTotal : albumsTotal,
+    );
+  }
 }
 
 /// Партия треков сессии «Моего потока».
@@ -147,13 +220,33 @@ List<YmArtist> _artistList(dynamic list) {
   final out = <YmArtist>[];
   for (final a in list) {
     if (a is! Map) continue;
-    final id = int.tryParse('${a['id'] ?? 0}') ?? 0;
-    final name = _str(a['name']);
-    if (id != 0 && name != null) {
-      out.add(YmArtist(id: id, name: name));
-    }
+    final artist = artistFromJson(a.cast<String, dynamic>());
+    if (artist != null) out.add(artist);
   }
   return out;
+}
+
+/// Исполнитель из поиска: у него есть аватар и счётчики альбомов/треков.
+YmArtist? artistFromJson(Map<String, dynamic> j) {
+  final id = int.tryParse('${j['id'] ?? 0}') ?? 0;
+  final name = _str(j['name']);
+  if (id == 0 || name == null) return null;
+  final cover = j['cover'];
+  String? coverUri;
+  if (cover is Map) {
+    coverUri = _str(cover['uri']) ?? _str(cover['ogImage']);
+  }
+  coverUri ??= _str(j['ogImage']);
+  final counts = j['counts'];
+  int count(String key) =>
+      counts is Map ? int.tryParse('${counts[key] ?? 0}') ?? 0 : 0;
+  return YmArtist(
+    id: id,
+    name: name,
+    coverUri: coverUri,
+    albumCount: count('directAlbums'),
+    trackCount: count('tracks'),
+  );
 }
 
 YmAlbum? albumFromJson(Map<String, dynamic> j) {
@@ -200,6 +293,50 @@ YmTrack? trackFromJson(Map<String, dynamic> j) {
             : null),
     genre: _str(raw['genre']) ?? albumGenre,
     artistsInfo: _artistList(raw['artists']),
+  );
+}
+
+List<dynamic> _searchItems(dynamic group) =>
+    group is Map && group['results'] is List
+        ? group['results'] as List
+        : const [];
+
+int _searchTotal(dynamic group) => group is Map
+    ? int.tryParse('${group['total'] ?? 0}') ?? 0
+    : 0;
+
+/// Разбирает ответ `/search?type=all`: три группы сразу.
+YmSearchResults searchResultsFromJson(Map<String, dynamic> root) {
+  final result = root['result'] is Map
+      ? (root['result'] as Map).cast<String, dynamic>()
+      : root;
+
+  final tracks = <YmTrack>[];
+  for (final e in _searchItems(result['tracks'])) {
+    if (e is! Map) continue;
+    final track = trackFromJson(e.cast<String, dynamic>());
+    if (track != null && track.id != 0) tracks.add(track);
+  }
+  final artists = <YmArtist>[];
+  for (final e in _searchItems(result['artists'])) {
+    if (e is! Map) continue;
+    final artist = artistFromJson(e.cast<String, dynamic>());
+    if (artist != null) artists.add(artist);
+  }
+  final albums = <YmAlbum>[];
+  for (final e in _searchItems(result['albums'])) {
+    if (e is! Map) continue;
+    final album = albumFromJson(e.cast<String, dynamic>());
+    if (album != null) albums.add(album);
+  }
+
+  return YmSearchResults(
+    tracks: tracks,
+    artists: artists,
+    albums: albums,
+    tracksTotal: _searchTotal(result['tracks']),
+    artistsTotal: _searchTotal(result['artists']),
+    albumsTotal: _searchTotal(result['albums']),
   );
 }
 

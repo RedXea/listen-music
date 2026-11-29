@@ -29,6 +29,7 @@ class TrackListScreen extends StatefulWidget {
     this.initial,
     this.prefetch,
     this.emptyLabel,
+    this.extraSlivers,
   });
 
   final String title;
@@ -47,6 +48,10 @@ class TrackListScreen extends StatefulWidget {
 
   /// Текст для пустого результата.
   final String? emptyLabel;
+
+  /// Блоки над списком треков (например, все альбомы исполнителя).
+  /// Виджеты должны быть sliver-ами: встраиваются в общий CustomScrollView.
+  final List<Widget> Function()? extraSlivers;
 
   /// Для бесконечных подборок (например, «Мой поток»): следующая партия
   /// треков, которая добавляется при прокрутке к концу списка.
@@ -253,6 +258,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
                     ),
                   ),
                   SliverToBoxAdapter(child: _header(tracks, seed)),
+                  ...?widget.extraSlivers?.call(),
                   if (loading)
                     const SliverToBoxAdapter(
                       child: Padding(
