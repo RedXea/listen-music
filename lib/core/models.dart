@@ -24,13 +24,41 @@ class YmPlaylist {
   final int trackCount;
   final String? coverUri;
 
+  /// Публичный плейлист виден другим слушателям, приватный — только вам.
+  final bool visibilityPublic;
+  final String description;
+
   const YmPlaylist({
     required this.uid,
     required this.kind,
     required this.title,
     required this.trackCount,
     this.coverUri,
+    this.visibilityPublic = true,
+    this.description = '',
   });
+
+  static const Object _unchanged = Object();
+
+  YmPlaylist copyWith({
+    String? title,
+    int? trackCount,
+    Object? coverUri = _unchanged,
+    bool? visibilityPublic,
+    String? description,
+  }) {
+    return YmPlaylist(
+      uid: uid,
+      kind: kind,
+      title: title ?? this.title,
+      trackCount: trackCount ?? this.trackCount,
+      coverUri: identical(coverUri, _unchanged)
+          ? this.coverUri
+          : coverUri as String?,
+      visibilityPublic: visibilityPublic ?? this.visibilityPublic,
+      description: description ?? this.description,
+    );
+  }
 }
 
 class YmArtist {

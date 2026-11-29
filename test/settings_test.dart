@@ -93,6 +93,24 @@ void main() {
       expect(restored!.discordEnabled, isTrue);
       expect(restored.discordAppId, '1234567890');
     });
+
+    test('свои обложки плейлистов переживают перезагрузку', () async {
+      final settings = await AppSettings.load(file: file);
+      settings!.setPlaylistCover(42, 1001, 'file:/covers/42_1001.jpg');
+      settings.setPlaylistCover(42, 1002, 'ym:covers/%%');
+      await settings.flush();
+
+      final restored = await AppSettings.load(file: file);
+      expect(restored!.playlistCover(42, 1001), 'file:/covers/42_1001.jpg');
+      expect(restored.playlistCover(42, 1002), 'ym:covers/%%');
+      expect(restored.playlistCover(43, 1001), isNull);
+
+      restored.setPlaylistCover(42, 1001, null);
+      await restored.flush();
+      final cleared = await AppSettings.load(file: file);
+      expect(cleared!.playlistCover(42, 1001), isNull);
+      expect(cleared.playlistCover(42, 1002), 'ym:covers/%%');
+    });
   });
 
   group('WaveFilters', () {

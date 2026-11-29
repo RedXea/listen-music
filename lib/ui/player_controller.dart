@@ -131,6 +131,8 @@ class PlayerController extends ChangeNotifier {
   double volume = 1.0;
   String? error;
   final Set<String> likedIds = <String>{};
+  final Set<int> likedAlbumIds = <int>{};
+  final Set<int> likedArtistIds = <int>{};
   List<YmTrack>? _preShuffle;
   String? _waveSessionId;
   String? _waveBatchId;
@@ -196,6 +198,20 @@ class PlayerController extends ChangeNotifier {
   bool get playing => _player.playing;
 
   bool isLiked(YmTrack track) => likedIds.contains(track.trackId);
+
+  bool isAlbumLiked(int id) => likedAlbumIds.contains(id);
+
+  bool isArtistLiked(int id) => likedArtistIds.contains(id);
+
+  /// Обложка плейлиста, выбранная в приложении (см. AppSettings).
+  String? playlistCover(YmPlaylist playlist) =>
+      _settings?.playlistCover(playlist.uid, playlist.kind);
+
+  Future<void> setPlaylistCover(YmPlaylist playlist, String? value) async {
+    _settings?.setPlaylistCover(playlist.uid, playlist.kind, value);
+    await _settings?.flush();
+    bumpLibrary();
+  }
 
   /// Время до остановки по таймеру сна (`null`, если таймер не задан).
   Duration? get sleepRemaining {
@@ -336,9 +352,75 @@ class PlayerController extends ChangeNotifier {
       likedIds
         ..clear()
         ..addAll(list.map((t) => t.trackId));
-      notifyListeners();
     } catch (e) {
       await diagLog('LIKES_LOAD_ERROR $e');
+    }
+    try {
+      final albums = await api.likedAlbums(uid);
+      likedAlbumIds
+        ..clear()
+        ..addAll(albums.map((a) => a.id));
+    } catch (e) {
+      await diagLog('LIKED_ALBUMS_ERROR $e');
+    }
+    try {
+      final artists = await api.likedArtists(uid);
+      likedArtistIds
+        ..clear()
+        ..addAll(artists.map((a) => a.id));
+    } catch (e) {
+      await diagLog('LIKED_ARTISTS_ERROR $e');
+    }
+    notifyListeners();
+  }
+
+  Future<void> toggleAlbumLike(int id) async {
+    if (uid == 0) return;
+    final wasLiked = likedAlbumIds.contains(id);
+    if (wasLiked) {
+      likedAlbumIds.remove(id);
+    } else {
+      likedAlbumIds.add(id);
+    }
+    notifyListeners();
+    try {
+      await api.setAlbumLiked(uid, id, liked: !wasLiked);
+      await diagLog('ALBUM_LIKE ${wasLiked ? 'REMOVE' : 'ADD'} $id');
+      bumpLibrary();
+    } catch (e) {
+      if (wasLiked) {
+        likedAlbumIds.add(id);
+      } else {
+        likedAlbumIds.remove(id);
+      }
+      error = 'Не удалось изменить коллекцию альбомов';
+      notifyListeners();
+      await diagLog('ALBUM_LIKE_ERROR $e');
+    }
+  }
+
+  Future<void> toggleArtistLike(int id) async {
+    if (uid == 0) return;
+    final wasLiked = likedArtistIds.contains(id);
+    if (wasLiked) {
+      likedArtistIds.remove(id);
+    } else {
+      likedArtistIds.add(id);
+    }
+    notifyListeners();
+    try {
+      await api.setArtistLiked(uid, id, liked: !wasLiked);
+      await diagLog('ARTIST_LIKE ${wasLiked ? 'REMOVE' : 'ADD'} $id');
+      bumpLibrary();
+    } catch (e) {
+      if (wasLiked) {
+        likedArtistIds.add(id);
+      } else {
+        likedArtistIds.remove(id);
+      }
+      error = 'Не удалось изменить коллекцию исполнителей';
+      notifyListeners();
+      await diagLog('ARTIST_LIKE_ERROR $e');
     }
   }
 

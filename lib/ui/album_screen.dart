@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../core/ym_api.dart';
 import 'player_controller.dart';
+import 'theme.dart';
 import 'track_list_screen.dart';
 
 /// Полный треклист альбома: все песни в порядке дисков и треков.
@@ -31,6 +32,18 @@ class AlbumScreen extends StatelessWidget {
       coverUri: album.coverUri,
       load: () => api.albumTracks(album.id),
       player: player,
+      actionsBuilder: () => [
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: SpLikeButton(
+            liked: player.isAlbumLiked(album.id),
+            tooltip: player.isAlbumLiked(album.id)
+                ? 'Убрать альбом из коллекции'
+                : 'Добавить альбом в коллекцию',
+            onPressed: () => player.toggleAlbumLike(album.id),
+          ),
+        ),
+      ],
     );
   }
 }

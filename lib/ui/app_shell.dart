@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart';
 import '../core/models.dart';
 import '../core/ym_api.dart';
 import 'audio_handler.dart';
+import 'collection_tab.dart';
 import 'home_tab.dart';
 import 'player_bar.dart';
 import 'player_controller.dart';
@@ -100,6 +101,24 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  Future<void> _openCollection() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (routeContext) => Scaffold(
+          backgroundColor: SpColor.bg,
+          body: CollectionTab(
+            api: widget.api,
+            account: widget.account,
+            player: _player,
+            onLogout: _logout,
+            onOpenProfile: _openProfile,
+          ),
+          bottomNavigationBar: PlayerBar(controller: _player),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -109,6 +128,7 @@ class _AppShellState extends State<AppShell> {
         account: widget.account,
         player: _player,
         onOpenSearch: _openSearch,
+        onOpenCollection: _openCollection,
         onOpenProfile: _openProfile,
       ),
       bottomNavigationBar: PlayerBar(controller: _player),

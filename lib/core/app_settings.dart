@@ -69,6 +69,40 @@ class AppSettings {
 
   bool get discordEnabled => _data['discordEnabled'] == true;
 
+  /// Локальные обложки плейлистов: ключ `uid:kind`, значение с префиксом
+  /// `file:` (свой файл) или `ym:` (URI обложки из каталога Яндекса).
+  /// Яндекс не даёт API на смену обложки плейлиста, поэтому настройка
+  /// локальная и переживает перезапуск приложения.
+  String? playlistCover(int uid, int kind) {
+    final raw = _data['playlistCovers'];
+    if (raw is! Map) return null;
+    final value = raw['$uid:$kind'];
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  void setPlaylistCover(int uid, int kind, String? value) {
+    final raw = _data['playlistCovers'];
+    final covers = <String, String>{};
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        if (entry.key is String && entry.value is String) {
+          covers[entry.key as String] = entry.value as String;
+        }
+      }
+    }
+    if (value == null || value.isEmpty) {
+      covers.remove('$uid:$kind');
+    } else {
+      covers['$uid:$kind'] = value;
+    }
+    if (covers.isEmpty) {
+      _data.remove('playlistCovers');
+    } else {
+      _data['playlistCovers'] = covers;
+    }
+    _scheduleSave();
+  }
+
   String get discordAppId {
     final raw = _data['discordAppId'];
     if (raw is String) return raw.trim();

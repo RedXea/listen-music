@@ -5,7 +5,7 @@ import '../core/models.dart';
 import '../core/ym_api.dart';
 import 'player_controller.dart';
 import 'theme.dart';
-import 'widgets/track_tile.dart';
+import 'widgets/playlist_cover.dart';
 
 /// Диалог создания плейлиста. Возвращает созданный плейлист или null.
 Future<YmPlaylist?> showCreatePlaylist(
@@ -15,40 +15,62 @@ Future<YmPlaylist?> showCreatePlaylist(
   required PlayerController player,
 }) async {
   var value = '';
-  final name = await showDialog<String>(
+  var public = true;
+  final created = await showDialog<({String title, bool public})?>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      backgroundColor: SpColor.cardHover,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      title: const Text('Новый плейлист'),
-      content: TextFormField(
-        autofocus: true,
-        maxLength: 100,
-        textCapitalization: TextCapitalization.sentences,
-        decoration: const InputDecoration(
-          hintText: 'Название плейлиста',
-          counterText: '',
+    builder: (dialogContext) => StatefulBuilder(
+      builder: (context, setState) => AlertDialog(
+        backgroundColor: SpColor.cardHover,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: const Text('Новый плейлист'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              autofocus: true,
+              maxLength: 100,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                hintText: 'Название плейлиста',
+                counterText: '',
+              ),
+              onChanged: (v) => value = v,
+              onFieldSubmitted: (v) => Navigator.of(dialogContext).pop(
+                (title: v.trim(), public: public),
+              ),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: public,
+              title: const Text('Виден другим слушателям'),
+              onChanged: (v) => setState(() => public = v),
+            ),
+          ],
         ),
-        onChanged: (v) => value = v,
-        onFieldSubmitted: (v) => Navigator.of(dialogContext).pop(v),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            style: TextButton.styleFrom(foregroundColor: SpColor.textSecondary),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(
+              (title: value.trim(), public: public),
+            ),
+            style: TextButton.styleFrom(foregroundColor: SpColor.text),
+            child: const Text('Создать'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dialogContext).pop(),
-          style: TextButton.styleFrom(foregroundColor: SpColor.textSecondary),
-          child: const Text('Отмена'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(dialogContext).pop(value.trim()),
-          style: TextButton.styleFrom(foregroundColor: SpColor.text),
-          child: const Text('Создать'),
-        ),
-      ],
     ),
   );
-  if (name == null || name.isEmpty) return null;
+  if (created == null || created.title.isEmpty) return null;
   try {
-    final playlist = await api.createPlaylist(uid, name);
+    final playlist = await api.createPlaylist(
+      uid,
+      created.title,
+      visibilityPublic: created.public,
+    );
     player.bumpLibrary();
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -138,11 +160,14 @@ Future<void> showAddToPlaylist(
                   itemCount: playlists.length,
                   itemBuilder: (context, i) {
                     final p = playlists[i];
-                    final url = p.coverUri == null
-                        ? ''
-                        : 'https://${p.coverUri!.replaceAll('%%', '100x100')}';
                     return ListTile(
-                      leading: CoverArt(url: url, size: 44),
+                      leading: PlaylistCover(
+                        source: playlistCoverSource(
+                          p,
+                          player.playlistCover(p),
+                        ),
+                        size: 44,
+                      ),
                       title: Text(
                         p.title,
                         maxLines: 1,

@@ -10,9 +10,11 @@ import '../core/ym_api.dart';
 import 'artist_screen.dart';
 import 'player_bar.dart';
 import 'player_controller.dart';
+import 'playlist_actions.dart';
 import 'playlist_picker.dart';
 import 'similar_screen.dart';
 import 'theme.dart';
+import 'widgets/playlist_cover.dart';
 import 'widgets/track_tile.dart';
 
 /// Экран плейлиста: воспроизведение, добавление, удаление и перемещение
@@ -35,10 +37,11 @@ class PlaylistScreen extends StatefulWidget {
 
 class _PlaylistScreenState extends State<PlaylistScreen> {
   late Future<List<YmTrack>> _future = _load();
+  late YmPlaylist _playlist = widget.playlist;
   int _libraryRevision = 0;
   bool _busy = false;
 
-  Future<List<YmTrack>> _load() => widget.api.playlistTracks(widget.playlist);
+  Future<List<YmTrack>> _load() => widget.api.playlistTracks(_playlist);
 
   @override
   void initState() {
@@ -75,6 +78,24 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   void _toast(String text) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _openPlaylistActions() async {
+    final result = await showPlaylistActions(
+      context,
+      api: widget.api,
+      player: widget.player,
+      playlist: _playlist,
+    );
+    if (!mounted) return;
+    if (result.outcome == PlaylistActionOutcome.deleted) {
+      Navigator.of(context).maybePop();
+      return;
+    }
+    if (result.outcome == PlaylistActionOutcome.updated &&
+        result.playlist != null) {
+      setState(() => _playlist = result.playlist!);
+    }
   }
 
   Future<void> _play(List<YmTrack> tracks, int index) async {
@@ -207,7 +228,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     try {
       await widget.api.moveTrackInPlaylist(
         widget.player.uid,
-        widget.playlist.kind,
+        _playlist.kind,
         from,
         to,
         tracks[from],
@@ -229,7 +250,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     try {
       await widget.api.removeTrackFromPlaylist(
         widget.player.uid,
-        widget.playlist.kind,
+        _playlist.kind,
         index,
       );
       widget.player.bumpLibrary();
@@ -254,8 +275,8 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
       builder: (sheetContext) => _AddTracksSheet(
         api: widget.api,
         uid: widget.player.uid,
-        kind: widget.playlist.kind,
-        title: widget.playlist.title,
+        kind: _playlist.kind,
+        title: _playlist.title,
         existingIds: existing.map((t) => t.trackId).toSet(),
         onAdded: widget.player.bumpLibrary,
       ),
@@ -275,7 +296,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final seed = spSeedColor(widget.playlist.title);
+    final seed = spSeedColor(_playlist.title);
     return Scaffold(
       backgroundColor: SpColor.bg,
       extendBodyBehindAppBar: true,
@@ -291,6 +312,12 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
           onPressed: () => Navigator.of(context).maybePop(),
         ),
         actions: [
+          SpIconButton(
+            icon: Icons.more_vert,
+            tooltip: 'Управление плейлистом',
+            iconSize: 22,
+            onPressed: _openPlaylistActions,
+          ),
           if (_busy)
             const Padding(
               padding: EdgeInsets.only(right: 16),
@@ -393,13 +420,16 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   Widget _header(List<YmTrack> tracks) {
     final width = MediaQuery.sizeOf(context).width;
     final wide = width >= 760;
-    final seed = spSeedColor(widget.playlist.title);
+    final seed = spSeedColor(_playlist.title);
     final coverSize = wide ? 210.0 : math.min(width * 0.54, 200.0);
     final count = tracks.isEmpty
-        ? tracksCount(widget.playlist.trackCount)
+        ? tracksCount(_playlist.trackCount)
         : tracksCount(tracks.length);
-    final url = widget.playlist.coverUri;
-    final cover = url == null || url.isEmpty
+    final source = playlistCoverSource(
+      _playlist,
+      widget.player.playlistCover(_playlist),
+    );
+    final cover = source == null
         ? Container(
             width: coverSize,
             height: coverSize,
@@ -417,11 +447,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               color: Colors.white,
             ),
           )
-        : CoverArt(
-            url: 'https://${url.replaceAll('%%', '600x600')}',
-            size: coverSize,
-            radius: 8,
-          );
+        : PlaylistCover(source: source, size: coverSize, radius: 8);
 
     final info = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -438,7 +464,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         ),
         const SizedBox(height: 6),
         Text(
-          widget.playlist.title,
+          _playlist.title,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -452,6 +478,16 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         Text(
           count,
           style: const TextStyle(fontSize: 12.5, color: SpColor.textSecondary),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          [
+            _playlist.visibilityPublic ? 'Публичный' : 'Приватный',
+            if (_playlist.description.isNotEmpty) _playlist.description,
+          ].join(' · '),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: SpColor.textMuted),
         ),
         const SizedBox(height: 16),
         Row(

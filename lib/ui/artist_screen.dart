@@ -29,6 +29,18 @@ class ArtistScreen extends StatelessWidget {
       icon: Icons.person,
       load: () => api.artistTracks(artist.id),
       player: player,
+      actionsBuilder: () => [
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: SpLikeButton(
+            liked: player.isArtistLiked(artist.id),
+            tooltip: player.isArtistLiked(artist.id)
+                ? 'Убрать исполнителя из коллекции'
+                : 'Добавить исполнителя в коллекцию',
+            onPressed: () => player.toggleArtistLike(artist.id),
+          ),
+        ),
+      ],
       extraSlivers: () => [
         _ArtistAlbumsSliver(api: api, artist: artist, player: player),
       ],

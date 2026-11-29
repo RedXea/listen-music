@@ -15,6 +15,7 @@ import 'theme.dart';
 import 'track_list_screen.dart';
 import 'track_menu.dart';
 import 'wave_settings_sheet.dart';
+import 'widgets/playlist_cover.dart';
 import 'widgets/track_tile.dart';
 
 class HomeTab extends StatefulWidget {
@@ -24,6 +25,7 @@ class HomeTab extends StatefulWidget {
     required this.account,
     required this.player,
     required this.onOpenSearch,
+    required this.onOpenCollection,
     required this.onOpenProfile,
     this.refreshEpoch = 0,
   });
@@ -32,6 +34,7 @@ class HomeTab extends StatefulWidget {
   final YmAccount account;
   final PlayerController player;
   final VoidCallback onOpenSearch;
+  final VoidCallback onOpenCollection;
   final VoidCallback onOpenProfile;
 
   /// Меняется при переключении вкладок — данные перезагружаются.
@@ -537,6 +540,13 @@ class _HomeTabState extends State<HomeTab> {
           color: SpColor.text,
           icon: const Icon(Icons.search_rounded),
         ),
+        IconButton(
+          tooltip: 'Коллекция',
+          onPressed: widget.onOpenCollection,
+          iconSize: 25,
+          color: SpColor.text,
+          icon: const Icon(Icons.library_music_outlined),
+        ),
         const SizedBox(width: 2),
         _ProfileOrb(onTap: widget.onOpenProfile),
       ],
@@ -619,9 +629,6 @@ class _HomeTabState extends State<HomeTab> {
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, i) {
           final p = playlists[i];
-          final url = p.coverUri == null
-              ? ''
-              : 'https://${p.coverUri!.replaceAll('%%', '400x400')}';
           return SizedBox(
             width: 156,
             child: SpCard(
@@ -630,7 +637,14 @@ class _HomeTabState extends State<HomeTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  CoverArt(url: url, size: 136, radius: 6),
+                  PlaylistCover(
+                    source: playlistCoverSource(
+                      p,
+                      widget.player.playlistCover(p),
+                    ),
+                    size: 136,
+                    radius: 6,
+                  ),
                   const SizedBox(height: 9),
                   Text(
                     p.title,

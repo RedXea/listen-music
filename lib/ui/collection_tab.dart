@@ -3,13 +3,17 @@ import 'package:flutter/material.dart';
 import '../core/diag.dart';
 import '../core/models.dart';
 import '../core/ym_api.dart';
+import 'album_screen.dart';
 import 'artist_screen.dart';
 import 'player_controller.dart';
+import 'playlist_actions.dart';
 import 'playlist_picker.dart';
 import 'playlist_screen.dart';
 import 'theme.dart';
 import 'track_list_screen.dart';
 import 'track_menu.dart';
+import 'widgets/playlist_cover.dart';
+import 'widgets/search_cards.dart';
 import 'widgets/track_tile.dart';
 
 class CollectionTab extends StatefulWidget {
@@ -37,10 +41,17 @@ class CollectionTab extends StatefulWidget {
 }
 
 class _CollectionData {
-  const _CollectionData(this.liked, this.playlists);
+  const _CollectionData(
+    this.liked,
+    this.playlists,
+    this.likedAlbums,
+    this.likedArtists,
+  );
 
   final List<YmTrack> liked;
   final List<YmPlaylist> playlists;
+  final List<YmAlbum> likedAlbums;
+  final List<YmArtist> likedArtists;
 }
 
 class _CollectionTabState extends State<CollectionTab> {
@@ -103,6 +114,8 @@ class _CollectionTabState extends State<CollectionTab> {
   Future<_CollectionData> _load() async {
     List<YmTrack> liked = const [];
     List<YmPlaylist> playlists = const [];
+    List<YmAlbum> albums = const [];
+    List<YmArtist> artists = const [];
     try {
       liked = await widget.api.likedTracks(widget.account.uid);
     } catch (e) {
@@ -116,7 +129,17 @@ class _CollectionTabState extends State<CollectionTab> {
     } catch (e) {
       await diagLog('COLLECTION_PLAYLISTS_ERROR $e');
     }
-    return _CollectionData(liked, playlists);
+    try {
+      albums = await widget.api.likedAlbums(widget.account.uid);
+    } catch (e) {
+      await diagLog('COLLECTION_ALBUMS_ERROR $e');
+    }
+    try {
+      artists = await widget.api.likedArtists(widget.account.uid);
+    } catch (e) {
+      await diagLog('COLLECTION_ARTISTS_ERROR $e');
+    }
+    return _CollectionData(liked, playlists, albums, artists);
   }
 
   Future<void> _refresh() async {
@@ -159,6 +182,36 @@ class _CollectionTabState extends State<CollectionTab> {
       ),
     );
     if (mounted) _refresh();
+  }
+
+  Future<void> _openAlbum(YmAlbum album) async {
+    await openAlbum(context, api: widget.api, player: widget.player, album: album);
+    if (mounted) _refresh();
+  }
+
+  Future<void> _openArtist(YmArtist artist) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ArtistScreen(
+          api: widget.api,
+          artist: artist,
+          player: widget.player,
+        ),
+      ),
+    );
+    if (mounted) _refresh();
+  }
+
+  Future<void> _showPlaylistActions(YmPlaylist p) async {
+    final result = await showPlaylistActions(
+      context,
+      api: widget.api,
+      player: widget.player,
+      playlist: p,
+    );
+    if (mounted && result.outcome != PlaylistActionOutcome.canceled) {
+      _reload();
+    }
   }
 
   Future<void> _confirmLogout() async {
@@ -256,7 +309,10 @@ class _CollectionTabState extends State<CollectionTab> {
   Widget _header(_CollectionData? data) {
     final subtitle = data == null
         ? '@${widget.account.login}'
-        : '@${widget.account.login} · ${tracksCount(data.liked.length)}';
+        : '@${widget.account.login}'
+            ' · ${tracksCount(data.liked.length)}'
+            ' · ${data.playlists.length} плейлистов'
+            ' · ${data.likedAlbums.length} альбомов';
     return Row(
       children: [
         SpAvatar(
@@ -303,7 +359,7 @@ class _CollectionTabState extends State<CollectionTab> {
   }
 
   Widget _filters() {
-    const labels = ['Всё', 'Плейлисты', 'Треки'];
+    const labels = ['Всё', 'Плейлисты', 'Треки', 'Альбомы', 'Исполнители'];
     return SizedBox(
       height: 38,
       child: ListView.separated(
@@ -337,7 +393,8 @@ class _CollectionTabState extends State<CollectionTab> {
   List<Widget> _content(_CollectionData data) {
     final widgets = <Widget>[];
 
-    if (_filter != 1) {
+    // 0 — всё, 1 — плейлисты, 2 — треки, 3 — альбомы, 4 — исполнители.
+    if (_filter == 0 || _filter == 2) {
       widgets.add(_likedCard(data.liked));
       widgets.add(const SizedBox(height: 22));
       if (_filter == 2) {
@@ -362,7 +419,7 @@ class _CollectionTabState extends State<CollectionTab> {
       }
     }
 
-    if (_filter != 2) {
+    if (_filter == 0 || _filter == 1) {
       widgets.add(
         SpSectionHeader(
           title: 'Плейлисты',
@@ -402,6 +459,84 @@ class _CollectionTabState extends State<CollectionTab> {
         );
       } else {
         widgets.addAll(data.playlists.map(_playlistTile));
+      }
+      widgets.add(const SizedBox(height: 22));
+    }
+
+    if (_filter == 0 || _filter == 3) {
+      widgets.add(
+        SpSectionHeader(
+          title: 'Альбомы',
+          onAction: _filter == 0
+              ? () => setState(() => _filter = 3)
+              : null,
+        ),
+      );
+      widgets.add(const SizedBox(height: 8));
+      if (data.likedAlbums.isEmpty) {
+        widgets.add(
+          _emptyCard(
+            'Альбомов пока нет',
+            'Откройте альбом и нажмите сердечко в шапке — он появится здесь.',
+          ),
+        );
+      } else {
+        widgets.add(
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: (_filter == 0
+                    ? data.likedAlbums.take(10)
+                    : data.likedAlbums)
+                .map(
+                  (a) => AlbumCard(
+                    album: a,
+                    width: 160,
+                    onTap: () => _openAlbum(a),
+                  ),
+                )
+                .toList(),
+          ),
+        );
+      }
+      widgets.add(const SizedBox(height: 22));
+    }
+
+    if (_filter == 0 || _filter == 4) {
+      widgets.add(
+        SpSectionHeader(
+          title: 'Исполнители',
+          onAction: _filter == 0
+              ? () => setState(() => _filter = 4)
+              : null,
+        ),
+      );
+      widgets.add(const SizedBox(height: 8));
+      if (data.likedArtists.isEmpty) {
+        widgets.add(
+          _emptyCard(
+            'Исполнителей пока нет',
+            'Откройте страницу исполнителя и нажмите сердечко.',
+          ),
+        );
+      } else {
+        widgets.add(
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: (_filter == 0
+                    ? data.likedArtists.take(10)
+                    : data.likedArtists)
+                .map(
+                  (a) => ArtistCard(
+                    artist: a,
+                    width: 168,
+                    onTap: () => _openArtist(a),
+                  ),
+                )
+                .toList(),
+          ),
+        );
       }
     }
 
@@ -496,9 +631,6 @@ class _CollectionTabState extends State<CollectionTab> {
   }
 
   Widget _playlistTile(YmPlaylist p) {
-    final url = p.coverUri == null
-        ? ''
-        : 'https://${p.coverUri!.replaceAll('%%', '400x400')}';
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -509,7 +641,10 @@ class _CollectionTabState extends State<CollectionTab> {
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(
             children: [
-              CoverArt(url: url, size: 56),
+              PlaylistCover(
+                source: playlistCoverSource(p, widget.player.playlistCover(p)),
+                size: 56,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -526,7 +661,8 @@ class _CollectionTabState extends State<CollectionTab> {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      'Плейлист · ${tracksCount(p.trackCount)}',
+                      'Плейлист · ${tracksCount(p.trackCount)}'
+                      ' · ${p.visibilityPublic ? 'публичный' : 'приватный'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -536,6 +672,13 @@ class _CollectionTabState extends State<CollectionTab> {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                tooltip: 'Управление плейлистом',
+                icon: const Icon(Icons.more_vert, size: 20),
+                color: SpColor.textSecondary,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _showPlaylistActions(p),
               ),
               const Icon(
                 Icons.chevron_right,

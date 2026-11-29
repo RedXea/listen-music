@@ -112,6 +112,26 @@ class YmApi {
     });
   }
 
+  /// Универсальный лайк для альбомов, исполнителей и плейлистов.
+  /// У движка один формат: `<type>-ids` и `add-multiple`/`remove`.
+  Future<void> _setLike(
+    String type,
+    int uid,
+    int id, {
+    required bool liked,
+  }) async {
+    await _post(
+      '/users/$uid/likes/${type}s/${liked ? 'add-multiple' : 'remove'}',
+      {'$type-ids': id.toString()},
+    );
+  }
+
+  Future<void> setAlbumLiked(int uid, int albumId, {required bool liked}) =>
+      _setLike('album', uid, albumId, liked: liked);
+
+  Future<void> setArtistLiked(int uid, int artistId, {required bool liked}) =>
+      _setLike('artist', uid, artistId, liked: liked);
+
   /// Текст песни (TEXT). Возвращает null, если текста нет.
   Future<String?> lyrics(YmTrack track) async {
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -173,6 +193,8 @@ class YmApi {
           title: title,
           trackCount: int.tryParse('${p['trackCount'] ?? 0}') ?? 0,
           coverUri: cover['uri']?.toString(),
+          visibilityPublic: '${p['visibility'] ?? 'public'}' != 'private',
+          description: (p['description'] ?? '').toString(),
         ),
       );
     }
@@ -536,10 +558,14 @@ class YmApi {
   }
 
   /// Создание плейлиста в коллекции пользователя.
-  Future<YmPlaylist> createPlaylist(int uid, String title) async {
+  Future<YmPlaylist> createPlaylist(
+    int uid,
+    String title, {
+    bool visibilityPublic = true,
+  }) async {
     final j = await _post('/users/$uid/playlists/create', {
       'title': title,
-      'visibility': 'public',
+      'visibility': visibilityPublic ? 'public' : 'private',
     });
     final p = _resultMap(j);
     final kind = int.tryParse('${p['kind'] ?? 0}') ?? 0;
@@ -553,7 +579,56 @@ class YmApi {
       title: (p['title'] ?? title).toString(),
       trackCount: int.tryParse('${p['trackCount'] ?? 0}') ?? 0,
       coverUri: coverUri,
+      visibilityPublic: visibilityPublic,
     );
+  }
+
+  /// Актуальные метаданные плейлиста — после переименования/смены доступа.
+  Future<YmPlaylist> playlistByKind(int uid, int kind) async {
+    final j = await _get('/users/$uid/playlists/$kind');
+    final p = _resultMap(j);
+    final cover = p['cover'];
+    return YmPlaylist(
+      uid: uid,
+      kind: int.tryParse('${p['kind'] ?? kind}') ?? kind,
+      title: (p['title'] ?? 'Плейлист').toString(),
+      trackCount: int.tryParse('${p['trackCount'] ?? 0}') ?? 0,
+      coverUri: cover is Map ? cover['uri']?.toString() : null,
+      visibilityPublic: '${p['visibility'] ?? 'public'}' != 'private',
+      description: (p['description'] ?? '').toString(),
+    );
+  }
+
+  Future<void> renamePlaylist(int uid, int kind, String title) async {
+    await _post('/users/$uid/playlists/$kind/name', {'value': title.trim()});
+    await diagLog('PLAYLIST_RENAME kind=$kind');
+  }
+
+  Future<void> setPlaylistDescription(
+    int uid,
+    int kind,
+    String description,
+  ) async {
+    await _post('/users/$uid/playlists/$kind/description', {
+      'value': description.trim(),
+    });
+    await diagLog('PLAYLIST_DESCRIPTION kind=$kind');
+  }
+
+  Future<void> setPlaylistVisibility(
+    int uid,
+    int kind, {
+    required bool visible,
+  }) async {
+    await _post('/users/$uid/playlists/$kind/visibility', {
+      'value': visible ? 'public' : 'private',
+    });
+    await diagLog('PLAYLIST_VISIBILITY kind=$kind public=$visible');
+  }
+
+  Future<void> deletePlaylist(int uid, int kind) async {
+    await _post('/users/$uid/playlists/$kind/delete', const {});
+    await diagLog('PLAYLIST_DELETE kind=$kind');
   }
 
   /// Добавление трека в плейлист (через diff-операцию API).
@@ -651,6 +726,31 @@ class YmApi {
       'revision': '$revision',
       'diff': jsonEncode(ops),
     });
+  }
+
+  /// Альбомы из «Мне нравится»: в отличие от треков, результат — сразу список.
+  Future<List<YmAlbum>> likedAlbums(int uid) async {
+    final j = await _get('/users/$uid/likes/albums');
+    final list = (j['result'] ?? const []) as List;
+    final out = <YmAlbum>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      final album = albumFromJson(item.cast<String, dynamic>());
+      if (album != null) out.add(album);
+    }
+    return out;
+  }
+
+  Future<List<YmArtist>> likedArtists(int uid) async {
+    final j = await _get('/users/$uid/likes/artists');
+    final list = (j['result'] ?? const []) as List;
+    final out = <YmArtist>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      final artist = artistFromJson(item.cast<String, dynamic>());
+      if (artist != null) out.add(artist);
+    }
+    return out;
   }
 
   Future<List<YmTrack>> likedTracks(int uid) async {

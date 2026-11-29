@@ -30,6 +30,7 @@ class TrackListScreen extends StatefulWidget {
     this.prefetch,
     this.emptyLabel,
     this.extraSlivers,
+    this.actionsBuilder,
   });
 
   final String title;
@@ -52,6 +53,9 @@ class TrackListScreen extends StatefulWidget {
   /// Блоки над списком треков (например, все альбомы исполнителя).
   /// Виджеты должны быть sliver-ами: встраиваются в общий CustomScrollView.
   final List<Widget> Function()? extraSlivers;
+
+  /// Кнопки в правой части шапки (например, «Нравится» у альбома).
+  final List<Widget> Function()? actionsBuilder;
 
   /// Для бесконечных подборок (например, «Мой поток»): следующая партия
   /// треков, которая добавляется при прокрутке к концу списка.
@@ -229,6 +233,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
           icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => Navigator.of(context).maybePop(),
         ),
+        actions: widget.actionsBuilder?.call() ?? const [],
       ),
       body: FutureBuilder<List<YmTrack>>(
         future: _future,
